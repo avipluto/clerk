@@ -134,6 +134,21 @@ class Action(Base):
     undone_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
 
+class Memory(Base):
+    """One memory. Its text and trust live here; Chroma only holds its vector and finds candidates."""
+    __tablename__ = "memories"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)        # "doc:refund-time", "case:<ticket id>"
+    kind: Mapped[str] = mapped_column(String(10))                        # doc | case
+    source: Mapped[str] = mapped_column(String(30))                      # help_centre | resolved_ticket
+    trust: Mapped[str] = mapped_column(String(12))                       # store | approved | customer
+    title: Mapped[str] = mapped_column(String(200))
+    text: Mapped[str] = mapped_column(Text)                              # what is embedded and searched
+    answer: Mapped[str | None] = mapped_column(Text, nullable=True)      # docs: the only text sent to customers
+    data: Mapped[dict | None] = mapped_column(JSON, nullable=True)       # cases: issue, rule, tools, outcome
+    flagged: Mapped[str | None] = mapped_column(Text, nullable=True)     # why a human should look at it
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 TERMINAL = {"resolved", "needs_info", "escalated", "failed"}
 
 

@@ -79,8 +79,12 @@ def main() -> None:
     cfg = settings_mod.load()
     engine = make_engine(cfg.database_url)
     create_schema(engine)
-    with make_sessionmaker(engine)() as s:
+    sessions = make_sessionmaker(engine)
+    with sessions() as s:
         print("seeded demo store" if seed_if_empty(s) else "store already seeded")
+    from .memory import make_memory
+    store, _ = make_memory(cfg, sessions)
+    print(f"memory: {store.reindex()} memories indexed")
 
 
 if __name__ == "__main__":

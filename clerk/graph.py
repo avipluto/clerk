@@ -24,9 +24,10 @@ from . import reply as replies
 from .db import Action, Approval, Customer, Ticket
 from .events import Publisher, emit
 from .extract import extract
-from .facts import Facts, Intent
+from .facts import Fact, Facts, Intent
 from .llm import LLM
 from .lookup import gather, resolve_order
+from .memory import MemoryStore
 from .planner import plan as llm_plan
 from .policy import PLANNER_RULE, Decision, decide
 from .tools import REGISTRY, DiffLine, Risk, ToolError, apply_diff
@@ -57,6 +58,8 @@ class Deps:
     llm: LLM
     publisher: Publisher
     min_confidence: float = 0.6
+    memory: "MemoryStore | None" = None
+    answer_min_similarity: float = 0.62      # a help article must match at least this well to answer with it
 
 
 def idempotency_key(ticket_id: str, step: int, tool: str) -> str:
@@ -115,13 +118,31 @@ def build_graph(deps: Deps, checkpointer: Any = None):
             if oid is not None:
                 for f in gather(s, intent.issue, oid.value):
                     facts.add(f)
+            if (intent.issue == "question" or (intent.issue == "other" and not intent.order_ids)) \
+                    and deps.memory is not None:
+                try:
+                    found_docs = deps.memory.search(state["text"], kind="doc", k=2, trust=("store",))
+                except Exception as e:  # noqa: BLE001  memory is a help, never a reason to fail a ticket
+                    log(s, state, "memory", f"Help docs unavailable: {type(e).__name__}")
+                else:
+                    if found_docs.ignored:
+                        log(s, state, "memory", f"Ignored {len(found_docs.ignored)} index entries Postgres doesn't vouch for",
+                            {"ignored": found_docs.ignored})
+                    if found_docs.hits:
+                        top = found_docs.hits[0]
+                        facts.add(Fact(name="help_doc", source="docs",
+                                       value={"id": top.memory.id, "title": top.memory.title, "answer": top.memory.answer,
+                                              "trust": top.memory.trust, "similarity": top.similarity},
+                                       evidence=f"help centre: '{top.memory.title}' (similarity {top.similarity:.2f})"))
+                        log(s, state, "memory", f"Closest help article: '{top.memory.title}' ({top.similarity:.2f})",
+                            {"hits": [{"id": h.memory.id, "similarity": h.similarity} for h in found_docs.hits]})
             log(s, state, "lookup", f"Verified order #{oid.value}" if oid else "No order needed",
                 {"facts": {f["name"]: f["value"] for f in facts.dump() if f["trusted"]}})
         return {"facts": facts.dump()}
 
     def policy(state: RunState) -> RunState:
         d: Decision = decide(Intent.model_validate(state["intent"]), Facts(state["facts"]),
-                             min_confidence=deps.min_confidence)
+                             min_confidence=deps.min_confidence, answer_min_similarity=deps.answer_min_similarity)
         with deps.sessions() as s:
             if d.kind == "plan":
                 note = ", needs approval" if d.plan.needs_approval else ""
@@ -130,17 +151,43 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                 t.plan = d.plan.model_dump()
                 s.commit()
                 return {"decision": d.model_dump()}
+            if d.kind == "answer":
+                log(s, state, "policy", f"Answer from the help centre: {d.reason}")
+                return {"decision": d.model_dump(), "outcome": "answered", "reason": d.reason}
             if d.kind == "no_rule":
                 log(s, state, "policy", f"No rule covers this ({d.reason}); asking the planner")
                 return {"decision": d.model_dump()}
             log(s, state, "policy", f"{'Ask' if d.kind == 'ask' else 'Escalate'}: {d.reason}")
         return {"decision": d.model_dump(), "outcome": d.kind, "reason": d.reason, "question": d.question}
 
+    def past_cases(state: RunState, issue: str) -> list[dict]:
+        """What humans approved for similar tickets: the actions only, never the customers' words.
+        If similar cases disagree, show none and flag them for review."""
+        if deps.memory is None:
+            return []
+        try:
+            found = deps.memory.search(state["text"], kind="case", k=3, trust=("approved",))
+        except Exception:  # noqa: BLE001
+            return []
+        close = [h for h in found.hits if h.similarity >= deps.answer_min_similarity and h.memory.data
+                 and h.memory.data.get("issue") == issue]
+        shapes = {tuple(h.memory.data.get("tools") or []) for h in close}
+        if len(shapes) > 1:
+            deps.memory.flag([h.memory.id for h in close], f"similar '{issue}' cases were handled differently: "
+                             + " vs ".join("+".join(t) or "nothing" for t in sorted(shapes)))
+            with deps.sessions() as s:
+                log(s, state, "memory", "Similar past cases disagree; not using them, flagged for review",
+                    {"cases": [h.memory.id for h in close]})
+            return []
+        return [{"issue": h.memory.data["issue"], "tools": h.memory.data.get("tools"),
+                 "outcome": h.memory.data.get("outcome")} for h in close]
+
     def planner(state: RunState) -> RunState:
         """No rule fits: the model proposes a plan once. A human always reviews it."""
         facts = Facts(state["facts"])
         issue = (state.get("intent") or {}).get("issue", "other")
-        p = llm_plan(deps.llm, state["text"], issue, facts)
+        hints = past_cases(state, issue)
+        p = llm_plan(deps.llm, state["text"], issue, facts, hints=hints)
         calls = len(p.calls)
         tokens = sum(c.prompt_tokens + c.completion_tokens for c in p.calls)
         update: RunState = {"llm_calls": state["llm_calls"] + calls, "llm_tokens": state["llm_tokens"] + tokens}
@@ -286,6 +333,8 @@ def build_graph(deps: Deps, checkpointer: Any = None):
             text = (replies.done_reply(name, facts, state.get("done") or []) if rule == PLANNER_RULE
                     else replies.RESOLVED[issue](name, facts))
             status = "resolved"
+        elif outcome == "answered":
+            text, status = replies.answer_reply(name, Facts(state["facts"]).value("help_doc")), "resolved"
         elif outcome == "ask":
             text, status = replies.ask_reply(name, state.get("question") or "which order is this about?"), "needs_info"
         else:
@@ -297,7 +346,23 @@ def build_graph(deps: Deps, checkpointer: Any = None):
             t.llm_calls, t.llm_tokens = state.get("llm_calls", 0), state.get("llm_tokens", 0)
             s.commit()
             log(s, state, "respond", f"Done: {status}", {"status": status, "reply": text})
+        remember(state, status)
         return {}
+
+    def remember(state: RunState, status: str) -> None:
+        """Keep the finished ticket as a past case. Only what a rule or a human decided counts as approved."""
+        if deps.memory is None or not state.get("intent"):
+            return
+        plan = (state.get("decision") or {}).get("plan") or {}
+        done = [d["tool"] for d in state.get("done") or []]
+        approved = status == "resolved" and bool(done) and bool(plan.get("rule"))
+        data = {"issue": state["intent"]["issue"], "rule": plan.get("rule"), "tools": done, "outcome": status}
+        try:
+            deps.memory.remember_case(state["ticket_id"], state["text"], data,
+                                      trust="approved" if approved else "customer")
+        except Exception as e:  # noqa: BLE001
+            with deps.sessions() as s:
+                log(s, state, "memory", f"Couldn't store this ticket in memory: {type(e).__name__}")
 
     def next_or_respond(nxt: str):
         return lambda state: "respond" if state.get("outcome") else nxt

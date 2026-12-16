@@ -14,6 +14,7 @@ from .db import Approval, Ticket, create_schema, make_engine, make_sessionmaker
 from .events import NullPublisher, RedisPublisher, emit
 from .graph import Deps, build_graph
 from .llm import GatewayLLM, ScriptedLLM
+from .memory import make_memory
 from .settings import Settings
 
 log = logging.getLogger("clerk.runner")
@@ -44,7 +45,13 @@ def make_runtime(cfg: Settings) -> Runtime:
     llm = (GatewayLLM(cfg.llm_base_url, cfg.llm_api_key, cfg.llm_model, cfg.llm_timeout_s)
            if cfg.llm_mode == "gateway" else ScriptedLLM())
     publisher = RedisPublisher(cfg.redis_url) if cfg.redis_url else NullPublisher()
-    return Runtime(cfg, Deps(make_sessionmaker(engine), llm, publisher, cfg.min_confidence))
+    sessions = make_sessionmaker(engine)
+    try:
+        memory, threshold = make_memory(cfg, sessions)
+    except Exception:  # noqa: BLE001  no embeddings or Chroma: run without memory rather than not at all
+        log.exception("memory unavailable; running without it")
+        memory, threshold = None, 0.62
+    return Runtime(cfg, Deps(sessions, llm, publisher, cfg.min_confidence, memory, threshold))
 
 
 def run_ticket(rt: Runtime, ticket_id: str) -> dict:

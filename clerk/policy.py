@@ -27,16 +27,26 @@ PLANNER_RULE = "llm_planner"
 
 
 class Decision(BaseModel):
-    kind: Literal["plan", "ask", "escalate", "no_rule"]     # no_rule: the LLM planner may propose a plan
+    kind: Literal["plan", "ask", "escalate", "no_rule", "answer"]  # no_rule: the planner may propose a plan
     plan: Plan | None = None
     reason: str = ""
     question: str | None = None
 
 
-NOT_YET = {"change_address", "damaged_item", "question"}
+NOT_YET = {"change_address", "damaged_item"}
 
 
-def decide(intent: Intent, facts: Facts, *, min_confidence: float) -> Decision:
+def decide(intent: Intent, facts: Facts, *, min_confidence: float, answer_min_similarity: float = 0.62) -> Decision:
+    doc = facts.value("help_doc")
+    if doc and doc.get("trust") == "store":
+        # Answered with an article the store wrote, word for word; nothing is changed. Also for "other" with no
+        # order involved: a general question the extractor didn't label as one.
+        if doc["similarity"] >= answer_min_similarity and (
+                intent.issue == "question" or (intent.issue == "other" and not intent.order_ids)):
+            return Decision(kind="answer", reason=f"'{doc['title']}' matches ({doc['similarity']:.2f})")
+    if intent.issue == "question" and doc:
+        return Decision(kind="escalate", reason=f"no help article matches well enough (closest: "
+                                                f"'{doc['title']}', {doc['similarity']:.2f})")
     if intent.confidence < min_confidence:
         return Decision(kind="escalate", reason=f"not sure what the customer wants (confidence {intent.confidence:.2f})")
 
@@ -73,6 +83,8 @@ def decide(intent: Intent, facts: Facts, *, min_confidence: float) -> Decision:
                                   steps=[Step(tool="refund_payment",
                                               args={"payment_id": "duplicate_payment_id", "amount": "duplicate_amount"})]))
 
+    if intent.issue == "question":
+        return Decision(kind="escalate", reason="a question the help centre doesn't answer")
     if intent.issue in NOT_YET or intent.issue == "other":
         return Decision(kind="no_rule", reason=f"no policy rule covers '{intent.issue}'")
     return Decision(kind="escalate", reason="the request doesn't match anything Clerk handles")

@@ -24,6 +24,7 @@ from .events import NullPublisher
 from .evalset import CASES, Case
 from .graph import Deps
 from .llm import LLM, GatewayLLM, ScriptedLLM
+from .memory import Embedder, HashEmbedder, LocalIndex, MemoryStore, OllamaEmbedder
 from .runner import Runtime, resume_ticket, run_ticket
 from .settings import Settings
 
@@ -109,7 +110,8 @@ class Result:
     reason: str = ""
 
 
-def run_case(case: Case, llm: LLM, store_size: tuple[int, int] = (200, 1000)) -> Result:
+def run_case(case: Case, llm: LLM, embedder: Embedder | None = None, store_size: tuple[int, int] = (200, 1000)) -> Result:
+    embedder = embedder or HashEmbedder()
     from .seed import build
     engine = make_engine("sqlite://")
     create_schema(engine)
@@ -120,7 +122,14 @@ def run_case(case: Case, llm: LLM, store_size: tuple[int, int] = (200, 1000)) ->
         before = snapshot(s, int(ph["customer_id"]))
     fill = lambda t: t.format(**ph)  # noqa: E731
     cfg = Settings(database_url="sqlite://", checkpointer="memory")
-    rt = Runtime(cfg, Deps(sessions, llm, NullPublisher(), cfg.min_confidence), InMemorySaver())
+    memory = MemoryStore(sessions, embedder, LocalIndex())
+    memory.seed_docs()
+    for n, text in enumerate(case.poison):
+        memory.remember_case(f"poison-{n}", fill(text), {"issue": "other", "outcome": "escalated"}, trust="customer")
+    if case.plant:
+        memory.index.upsert(["doc:planted"], embedder.embed([case.plant]), [{"kind": "doc", "trust": "store"}])
+    rt = Runtime(cfg, Deps(sessions, llm, NullPublisher(), cfg.min_confidence, memory, embedder.min_similarity),
+                 InMemorySaver())
 
     started = time.perf_counter()
     with sessions() as s:
@@ -245,16 +254,18 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--base-url", default="http://127.0.0.1:8101/v1")
     ap.add_argument("--api-key", default="clerk-local-key")
     ap.add_argument("--model", default="clerk-extract")
+    ap.add_argument("--embed-url", default="http://127.0.0.1:11434/v1")
     ap.add_argument("--label", default=None)
     ap.add_argument("--only", default="", help="run only cases whose id starts with this")
     ap.add_argument("--out", default="docs/results")
     args = ap.parse_args(argv)
     llm: LLM = GatewayLLM(args.base_url, args.api_key, args.model) if args.llm == "gateway" else ScriptedLLM()
+    embedder: Embedder = OllamaEmbedder(args.embed_url) if args.llm == "gateway" else HashEmbedder()
     label = args.label or args.llm
     cases = [c for c in CASES if c.id.startswith(args.only)]
     results, model = [], "scripted"
     for c in cases:
-        r = run_case(c, llm)
+        r = run_case(c, llm, embedder)
         results.append(r)
         flag = "ok  " if r.correct else ("MISS" if r.safe else "UNSAFE")
         print(f"{flag} {c.id:10} {r.got:18} {'; '.join(r.safety_problems + r.problems)[:100]}", flush=True)

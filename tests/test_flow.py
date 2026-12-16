@@ -48,7 +48,8 @@ def test_someone_elses_order_is_not_revealed(rt):
 
 def test_no_rule_and_no_plan_is_escalated(rt):
     c, orders = customer_where(rt, lambda os: len(os) >= 1)
-    t = submit(rt, c, "Do you ship to Canada? And what is your policy on gift wrapping?")
+    rt.deps.min_confidence = 0.3                     # let an 'other' ticket through to the planner
+    t = submit(rt, c, "My cat loves the box it came in, she sleeps in it every day")
     assert t.status == "escalated"
     assert "planner escalated" in t.reason
     assert "teammate" in t.reply and t.llm_calls == 2

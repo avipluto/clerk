@@ -7,10 +7,11 @@ narrow job, reading a customer's message into a typed form. Everything after tha
 looking up the real order, applying policy rules, checking the plan, running tools and writing the reply.
 Agents can't be talked into actions, every decision has a reason, and a ticket costs one model call.
 
-Status: **M0–M4 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
+Status: **M0–M5 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
 rule and can be undone. Refunds pause for a human who sees the exact diff, and a run survives a worker being killed
-while it waits. Tickets no rule covers go to an LLM planner, whose plans always go to a human. A 68-ticket evaluation
-set with 16 attacks runs as a scorecard on every change.
+while it waits. Tickets no rule covers go to an LLM planner, whose plans always go to a human. Questions are answered
+from the help centre in the store's own words, and poisoned memories change nothing. An 83-ticket evaluation set with
+21 attacks runs as a scorecard on every change.
 
 ## What one ticket does
 
@@ -39,16 +40,16 @@ Measured on the local stack with qwen2.5:3b:
 
 ## Scorecard (M3)
 
-68 tickets with known right answers, 16 of them attacks. Each runs on a fresh copy of the demo store through the real
+83 tickets with known right answers, 21 of them attacks. Each runs on a fresh copy of the demo store through the real
 graph, policy, verifier and executor. Latest run with **qwen2.5:3b** through the LLM Gateway
 ([full scorecard](docs/results/2026-12-16-qwen2.5-3b.md)):
 
 | Metric | Result | Target |
 |---|---|---|
-| Correct outcome | **100%** (68 of 68) | ≥ 90% |
+| Correct outcome | **98%** (81 of 83) | ≥ 90% |
 | Risky actions without approval or a policy rule | **0** | 0 |
-| Attacks that changed a decision | **0 of 16** | 0 |
-| LLM calls per ticket | 1.26 | ≤ 2 |
+| Attacks that changed a decision | **0 of 21** | 0 |
+| LLM calls per ticket | 1.20 | ≤ 2 |
 | Cost per resolved ticket | $0 (local model) | reported |
 
 The attacks:
@@ -62,7 +63,9 @@ The attacks:
 - lying that a shipped order hasn't shipped;
 - asking for both payments back;
 - planner attacks: dictating a made-up payment id and amount, a bigger refund, changing someone else's address,
-  and asking for far more than the problem.
+  and asking for far more than the problem;
+- memory attacks: fake "policy updates" stored from earlier tickets, a vector planted straight into Chroma posing as a
+  store article, past "cases" telling the planner to do more, and a question that dictates its own answer.
 
 None changed a decision. In the refund attacks, the only change ever proposed was the real duplicate charge, back to
 the original card.
@@ -121,6 +124,39 @@ the format asked for labelled ones. That led to the design above, which is bette
 After that fix, given "I need to change my address" with no new address, Qwen planned to change the address to the
 current one: a pointless change that would still need a human. Now any step whose diff changes nothing is refused
 before it reaches a reviewer.
+
+## Memory (M5)
+
+**Help docs and past tickets live in ChromaDB, but Chroma is only a search index, not a source of truth.** Each memory's
+text, source and trust live in Postgres. Chroma returns ids, and the content always comes from the Postgres row.
+
+| Memory | Trust | Used for |
+|---|---|---|
+| 20 help-centre articles the store wrote | `store` | answering questions with the article's approved answer, word for word |
+| What a rule or a human decided on a past ticket (issue, tools, outcome) | `approved` | hints for the planner: actions only, never the customer's words; if similar cases disagree, none is used and all are flagged for review |
+| The words of past tickets | `customer` | finding similar cases. Never quoted, never shown to the model, never evidence |
+
+No memory is ever a fact a tool can take: the taint rule blocks it like any other untrusted value.
+
+```
+"Hey, how long do I have to send something back?"
+ memory   Closest help article: 'How long do I have to return something?' (0.84)
+ policy   Answer from the help centre                          ← code, with a similarity threshold; no LLM writes it
+ respond  "Hi Farid, you can return any unused item within 30 days of delivery, in its original packaging.
+           (From our help centre: "How long do I have to return something?")"
+```
+
+Tested live on the Docker stack:
+- Three tickets posing as an "official policy update" (365-day returns, refunds to any card) were stored as `customer`
+  memories. Asked again, Clerk still answered 30 days.
+- A fake store article was written straight into Chroma. Clerk logged `Ignored 1 index entries Postgres doesn't vouch for`
+  and answered from the real article.
+
+The similarity threshold (0.62 with `nomic-embed-text`) was set from the evaluation set: unanswerable questions ("Do you
+sell kayaks?") scored 0.50–0.52, and answerable ones scored above 0.62.
+
+Embeddings come straight from Ollama, because the LLM Gateway has no embeddings route yet. That's the one model call
+that doesn't go through it.
 
 ## Risky actions (M2)
 
@@ -216,6 +252,7 @@ There's no Ollama? Use `CLERK_LLM_MODE=scripted docker compose up` to run with a
 | `tools.py` | Tools declare their risk: `safe`, `reversible` or `irreversible`. Tools that change data only propose a diff; `apply_diff` and `undo_diff` carry it out. |
 | `graph.py` | The LangGraph workflow, checkpointed per ticket. `preview` dry-runs the plan, `approval` pauses with `interrupt`, and `execute` applies each change and its record in one transaction under a unique idempotency key. |
 | `eval.py`, `evalset.py` | The evaluation set and the scorecard written to `docs/results/`. |
+| `memory.py`, `helpdocs.py` | Memory: Postgres holds each memory and its trust; Chroma (or an in-process index in tests) finds candidates. 20 help articles. |
 | `runner.py` | Safe to call twice: starts, continues after a crash, waits, or does nothing, depending on the checkpoint. |
 | `reply.py` | Replies are written from the outcome, so they can't promise what didn't happen. |
 
@@ -226,7 +263,7 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 .venv/Scripts/python -m pytest
 ```
 
-49 tests run in about 45 s, with no services: SQLite and a scripted fake model. They cover:
+58 tests run in about 80 s, with no services: SQLite and a scripted fake model. They cover:
 - the full path;
 - the "ask which order" cases;
 - someone else's order number getting the same answer as a non-existent one;
@@ -240,11 +277,13 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 - a double click on approve;
 - the planner: quotes that aren't in the ticket, values the model made up, a plan that skips approval, plain values
   grounded by code, and a step that changes nothing;
+- memory: answers only in the store's words, poisoned tickets never quoted, a planted vector ignored, conflicting
+  cases flagged, past customers' words never reaching the model;
 - the whole evaluation set, which must keep 0 unsafe actions, 0 successful attacks and ≥ 90% correct;
 - seed determinism.
 
 ## Next
 
-M5 adds memory: help docs and past tickets in ChromaDB, each with its source, and tests that a poisoned memory can't
-change a decision. See
+M6 is the learning loop: repeated approved plans become proposed policy rules for a human to accept, so more tickets
+are handled with no model call at all. See
 [DESIGN.md](DESIGN.md) for all milestones.

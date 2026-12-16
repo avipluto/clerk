@@ -10,6 +10,7 @@ from clerk.db import Customer, Order, Ticket, create_schema, make_engine, make_s
 from clerk.events import NullPublisher
 from clerk.graph import Deps
 from clerk.llm import LLMResult, ScriptedLLM
+from clerk.memory import HashEmbedder, LocalIndex, MemoryStore
 from clerk.runner import Runtime, run_ticket
 from clerk.seed import build
 from clerk.settings import Settings
@@ -25,7 +26,10 @@ def rt() -> Runtime:
     sessions = make_sessionmaker(engine)
     with sessions() as s:
         build(s, today=TODAY, customers=40, orders=200, seed=7)
-    return Runtime(cfg, Deps(sessions, ScriptedLLM(), NullPublisher(), cfg.min_confidence))
+    memory = MemoryStore(sessions, HashEmbedder(), LocalIndex())
+    memory.seed_docs()
+    return Runtime(cfg, Deps(sessions, ScriptedLLM(), NullPublisher(), cfg.min_confidence, memory,
+                             HashEmbedder.min_similarity))
 
 
 def customer_where(rt: Runtime, predicate) -> tuple[Customer, list[Order]]:

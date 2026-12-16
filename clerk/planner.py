@@ -75,11 +75,12 @@ def _norm(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-def prompt(ticket_text: str, issue: str, facts: Facts) -> str:
+def prompt(ticket_text: str, issue: str, facts: Facts, hints: list[dict] | None = None) -> str:
     tools = [{"tool": t.name, "risk": t.risk.value, "params": list(t.params), "does": t.description}
              for t in REGISTRY.values()]
     known = {f["name"]: f["value"] for f in facts.dump() if f["trusted"]}
-    return (f"TOOLS:\n{json.dumps(tools)}\n\nFACTS (from our database):\n{json.dumps(known, default=str)}\n\n"
+    past = (f"PAST CASES (what a teammate approved for similar tickets):\n{json.dumps(hints)}\n\n" if hints else "")
+    return (f"TOOLS:\n{json.dumps(tools)}\n\nFACTS (from our database):\n{json.dumps(known, default=str)}\n\n{past}"
             f"WHAT THE CUSTOMER WANTS: {issue}\n\nTICKET:\n<<<\n{ticket_text.strip()[:4000]}\n>>>")
 
 
@@ -137,12 +138,13 @@ def to_plan(out: PlannerOutput, ticket_text: str, facts: Facts) -> Planned:
     return Planned(Plan(rule=PLANNER_RULE, steps=steps, needs_approval=True), new, out.reason)
 
 
-def plan(llm: LLM, ticket_text: str, issue: str, facts: Facts, *, attempts: int = 2) -> Planned:
+def plan(llm: LLM, ticket_text: str, issue: str, facts: Facts, *, attempts: int = 2,
+         hints: list[dict] | None = None) -> Planned:
     calls: list[LLMResult] = []
     reason = ""
     for _ in range(attempts):
         try:
-            result = llm.complete(SYSTEM, prompt(ticket_text, issue, facts), max_tokens=300)
+            result = llm.complete(SYSTEM, prompt(ticket_text, issue, facts, hints), max_tokens=300)
         except LLMError as e:
             return Planned(None, reason=f"planner unavailable: {e}", calls=calls)
         calls.append(result)

@@ -72,3 +72,8 @@ def done_reply(name: str, facts: Facts, done: list[dict]) -> str:
         return escalated_reply(name)
     sorry = "sorry about the trouble. " if any(d["tool"] == "refund_payment" for d in done) else "all done: "
     return f"Hi {name.split()[0]}, {sorry}we've " + " and ".join(said) + "."
+
+
+def answer_reply(name: str, doc: dict) -> str:
+    """The store's own approved answer, word for word, with the article it came from."""
+    return f"Hi {name.split()[0]}, {doc['answer'][0].lower()}{doc['answer'][1:]} (From our help centre: \"{doc['title']}\")"

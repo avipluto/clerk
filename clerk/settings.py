@@ -22,6 +22,10 @@ class Settings:
     checkpointer: str = "memory"           # "postgres" or "memory"
     min_confidence: float = 0.6            # below this the extractor's reading is not trusted to act on
     undo_window_s: int = 3600              # reversible actions can be undone this long after they ran
+    embedder: str = "hash"                 # "ollama" (nomic-embed-text) or "hash" (deterministic, for tests)
+    embed_base_url: str = "http://127.0.0.1:11434/v1"
+    embed_model: str = "nomic-embed-text"
+    answer_min_similarity: float = 0.0     # 0: the embedder's own calibrated default
 
     @property
     def checkpoint_dsn(self) -> str:
@@ -44,4 +48,8 @@ def load() -> Settings:
         checkpointer=env("CLERK_CHECKPOINTER", d.checkpointer),
         min_confidence=float(env("CLERK_MIN_CONFIDENCE", str(d.min_confidence))),
         undo_window_s=int(env("CLERK_UNDO_WINDOW_S", str(d.undo_window_s))),
+        embedder=env("CLERK_EMBEDDER", d.embedder),
+        embed_base_url=env("CLERK_EMBED_BASE_URL", d.embed_base_url),
+        embed_model=env("CLERK_EMBED_MODEL", d.embed_model),
+        answer_min_similarity=float(env("CLERK_ANSWER_MIN_SIMILARITY", str(d.answer_min_similarity))),
     )

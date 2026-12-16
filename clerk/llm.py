@@ -66,7 +66,8 @@ _RULES: list[tuple[str, tuple[str, ...]]] = [
     ("change_address", ("change my address", "change the address", "wrong address", "ship it to", "new address")),
     ("order_status", ("where is", "where's", "where my", "status", "track", "arrive", "deliver", "shipped yet",
                       "hasn't come", "not received", "when will", "check on", "late", "happening with", "où est")),
-    ("question", ("how do", "how long", "what is your", "policy", "do you")),
+    ("question", ("how do", "how long", "how much", "what is your", "policy", "do you", "do your", "can i ",
+                  "can my", "is there", "who is")),
 ]
 
 

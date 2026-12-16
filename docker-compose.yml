@@ -11,6 +11,8 @@ x-clerk-env: &clerk-env
   CLERK_LLM_API_KEY: clerk-local-key
   CLERK_LLM_MODEL: clerk-extract
   CLERK_CHECKPOINTER: postgres
+  CLERK_EMBEDDER: ollama                     # embeddings straight from Ollama: the gateway has no embeddings route yet
+  CLERK_EMBED_BASE_URL: ${CLERK_EMBED_BASE_URL:-http://host.docker.internal:11434/v1}
 
 services:
   postgres:
