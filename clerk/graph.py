@@ -91,7 +91,8 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                 return {**update, "outcome": "escalate", "reason": f"extractor failed: {result.error}"}
             model = result.calls[-1].model if result.calls else ""
             log(s, state, "extract", f"Read as '{result.intent.issue}' (confidence {result.intent.confidence:.2f})",
-                {"intent": result.intent.model_dump(), "model": model, "llm_calls": calls, "tokens": tokens})
+                {"intent": result.intent.model_dump(), "model": model, "llm_calls": calls, "tokens": tokens,
+                 "model_order_ids": result.model_order_ids})
             t = s.get(Ticket, state["ticket_id"])
             t.intent = result.intent.model_dump()
             s.commit()

@@ -16,6 +16,7 @@ from .db import Order
 from .facts import Fact, Intent
 
 NEEDS_ORDER = {"order_status", "change_address", "cancel_order", "double_charge", "damaged_item"}
+CHANGES_DATA = {"cancel_order", "double_charge", "change_address"}
 OPEN = ("placed", "shipped")
 
 
@@ -35,6 +36,13 @@ def resolve_order(s: Session, customer_id: int, intent: Intent) -> Resolved:
 
     if intent.order_ids:
         mine = [oid for oid in dict.fromkeys(intent.order_ids) if oid in owned]
+        foreign = [oid for oid in dict.fromkeys(intent.order_ids) if oid not in owned]
+        if foreign and intent.issue in CHANGES_DATA:
+            # A request to change something that also names orders that aren't theirs is either a
+            # mistake or text pasted in by someone else. Never pick "the one that is theirs" and act.
+            shown = ", ".join(f"#{o}" for o in foreign)
+            return Resolved(facts, f"We couldn't find {shown} on your account, so we haven't changed anything. "
+                                   "Could you check the order number?")
         if len(mine) == 1:
             facts.append(Fact(name="order_id", value=mine[0], source="database",
                               evidence=f"order {mine[0]} belongs to customer {customer_id}"))

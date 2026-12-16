@@ -46,6 +46,7 @@ services:
       - ./config/gateway.yaml:/config/gateway.yaml:ro
       - gwdata:/data
     extra_hosts: ["host.docker.internal:host-gateway"]
+    ports: ["127.0.0.1:8101:8000"]           # local machine only: lets `python -m clerk.eval --llm gateway` use it
 
   migrate:                                   # one-shot: create tables, seed the demo store
     build: .
