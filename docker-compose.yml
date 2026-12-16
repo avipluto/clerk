@@ -1,0 +1,77 @@
+# Clerk, the whole stack:  docker compose up --build
+# API: http://localhost:8100/docs        Needs Ollama running on this machine with qwen2.5:3b
+# (or set CLERK_LLM_MODE=scripted to use the built-in fake model).
+
+x-clerk-env: &clerk-env
+  CLERK_DATABASE_URL: postgresql+psycopg://clerk:clerk@postgres:5432/clerk
+  CLERK_REDIS_URL: redis://redis:6379/0
+  CLERK_CHROMA_URL: http://chroma:8000
+  CLERK_LLM_MODE: ${CLERK_LLM_MODE:-gateway}
+  CLERK_LLM_BASE_URL: http://gateway:8000/v1
+  CLERK_LLM_API_KEY: clerk-local-key
+  CLERK_LLM_MODEL: clerk-extract
+  CLERK_CHECKPOINTER: postgres
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: clerk
+      POSTGRES_PASSWORD: clerk
+      POSTGRES_DB: clerk
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clerk -d clerk"]
+      interval: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  chroma:                                    # long-term memory; used from M5
+    image: chromadb/chroma:latest
+    volumes: ["chroma:/data"]
+
+  gateway:                                   # every model call goes through the LLM Gateway project
+    build: https://github.com/avipluto/llm-gateway.git#main
+    environment:
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_CONFIG: /config/gateway.yaml
+      GW_OLLAMA_BASE_URL: ${GW_OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+    volumes:
+      - ./config/gateway.yaml:/config/gateway.yaml:ro
+      - gwdata:/data
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  migrate:                                   # one-shot: create tables, seed the demo store
+    build: .
+    command: ["python", "-m", "clerk.seed"]
+    environment: *clerk-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    build: .
+    environment: *clerk-env
+    ports: ["127.0.0.1:8100:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: .
+    command: ["celery", "-A", "clerk.worker", "worker", "--loglevel=INFO", "--concurrency=2"]
+    environment: *clerk-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      gateway: { condition: service_started }
+
+volumes:
+  pgdata:
+  chroma:
+  gwdata:

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clerk"
+version = "0.1.0"
+description = "Multi-agent support system where the LLM translates and code decides."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pydantic>=2.7",
+  "sqlalchemy>=2.0",
+  "psycopg[binary]>=3.2",
+  "redis>=5.0",
+  "celery>=5.4",
+  "httpx>=0.27",
+  "langgraph>=1.0",
+  "langgraph-checkpoint-postgres>=3.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["clerk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

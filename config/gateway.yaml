@@ -1,0 +1,29 @@
+# LLM Gateway config for Clerk (https://github.com/avipluto/llm-gateway).
+# Every model call Clerk makes goes through the gateway: failover, rate limits, budgets and cost tracking.
+# Free by default: the only provider is Ollama on your own machine. To add OpenAI or Anthropic, add a
+# provider with your own key (via ${GW_OPENAI_API_KEY}) and put it in front of Ollama in a route.
+
+providers:
+  ollama:
+    type: ollama
+    base_url: ${GW_OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+    timeout_s: 120
+
+routes:
+  clerk-extract:
+    - { provider: ollama, model: qwen2.5:3b }
+
+teams:
+  - name: clerk              # key: clerk-local-key (a local demo key; replace it for any shared deployment)
+    key_sha256: 93c7f604edc6d06dabe46b6c801f5e6eecb23e11b2796a54d84bc4077d76fe80
+    allowed_models: [clerk-extract]
+    monthly_budget_usd: 5.00
+    requests_per_minute: 120
+    tokens_per_minute: 120000
+
+retry:
+  attempts_per_target: 2
+  backoff_s: 0.3
+
+default_max_tokens: 400
+ledger_path: /data/ledger.sqlite3
