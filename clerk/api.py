@@ -3,6 +3,9 @@
 POST /tickets               a customer writes in; the ticket is queued and processed in the background
 GET  /tickets/{id}          its status, reply, intent, plan and full timeline
 GET  /tickets/{id}/events   the timeline live, as server-sent events, until the run ends
+GET  /approvals              plans waiting for a human: the exact diff, the evidence, warnings
+POST /approvals/{id}/decision   approve or reject; the paused run resumes from its checkpoint
+POST /actions/{id}/undo     undo a reversible change (within the undo window)
 GET  /health                database, Redis, Chroma and the gateway
 GET  /demo/customers        a few demo customers and their orders, to try things with
 """
@@ -11,19 +14,22 @@ from __future__ import annotations
 import json
 import threading
 import time
-from typing import Callable, Iterator
+from datetime import timezone
+from typing import Callable, Iterator, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from . import settings as settings_mod
-from .db import TERMINAL, Customer, Event, Order, Ticket, customer_by_email
+from .db import TERMINAL, Action, Approval, Customer, Event, Order, Ticket, customer_by_email, utcnow
+from .events import emit
 from .events import channel
-from .runner import Runtime, make_runtime, run_ticket
+from .runner import Runtime, make_runtime, resume_ticket, run_ticket
 from .seed import seed_if_empty
+from .tools import DiffLine, Risk, ToolError, undo_diff
 
 
 class NewTicket(BaseModel):
@@ -31,12 +37,25 @@ class NewTicket(BaseModel):
     text: str = Field(min_length=3, max_length=4000, examples=["Hi, where is my order #10023?"])
 
 
-def _queue_enqueue(ticket_id: str) -> None:
-    from .worker import process_ticket
-    process_ticket.delay(ticket_id)
+class Decision(BaseModel):
+    decision: Literal["approve", "reject"]
+    reviewer: str = Field(min_length=1, max_length=120)
+    note: str = Field(default="", max_length=1000)
 
 
-def create_app(rt: Runtime | None = None, enqueue: Callable[[str], None] | None = None,
+class Undo(BaseModel):
+    reviewer: str = Field(min_length=1, max_length=120)
+
+
+Enqueue = Callable[[str, str], None]          # (job, ticket_id); job is "run" or "resume"
+
+
+def _queue_enqueue(job: str, ticket_id: str) -> None:
+    from .worker import process_ticket, resume
+    (process_ticket if job == "run" else resume).delay(ticket_id)
+
+
+def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
                seed: bool = False) -> FastAPI:
     rt = rt or make_runtime(settings_mod.load())
     cfg = rt.settings
@@ -48,7 +67,7 @@ def create_app(rt: Runtime | None = None, enqueue: Callable[[str], None] | None 
         if cfg.redis_url:
             enqueue = _queue_enqueue
         else:  # no queue configured: run in a background thread of this process
-            enqueue = lambda tid: threading.Thread(target=_run_quietly, args=(rt, tid), daemon=True).start()  # noqa: E731
+            enqueue = lambda job, tid: threading.Thread(target=_run_quietly, args=(rt, job, tid), daemon=True).start()  # noqa: E731
 
     app = FastAPI(title="Clerk", version="0.1.0",
                   description="Multi-agent support system: the LLM translates, code decides.")
@@ -63,7 +82,7 @@ def create_app(rt: Runtime | None = None, enqueue: Callable[[str], None] | None 
             s.add(t)
             s.commit()
             tid = t.id
-        enqueue(tid)
+        enqueue("run", tid)
         return {"id": tid, "status": "queued", "events": f"/tickets/{tid}/events"}
 
     @app.get("/tickets/{ticket_id}")
@@ -77,7 +96,63 @@ def create_app(rt: Runtime | None = None, enqueue: Callable[[str], None] | None 
                 "intent": t.intent, "plan": t.plan, "llm_calls": t.llm_calls, "llm_tokens": t.llm_tokens,
                 "created_at": t.created_at, "updated_at": t.updated_at,
                 "events": [_event(e) for e in t.events],
+                "approvals": [_approval(a) for a in s.scalars(select(Approval).where(Approval.ticket_id == t.id))],
+                "actions": [_action(a) for a in s.scalars(select(Action).where(Action.ticket_id == t.id))],
             }
+
+    @app.get("/approvals")
+    def approvals(status: str = "pending", limit: int = 50) -> list[dict]:
+        with sessions() as s:
+            rows = s.scalars(select(Approval).where(Approval.status == status)
+                             .order_by(Approval.id.desc()).limit(max(1, min(limit, 200))))
+            out = []
+            for a in rows:
+                t = s.get(Ticket, a.ticket_id)
+                out.append({**_approval(a), "ticket": {"id": t.id, "text": t.text, "status": t.status,
+                                                       "customer": s.get(Customer, t.customer_id).email}})
+            return out
+
+    @app.post("/approvals/{approval_id}/decision", status_code=202)
+    def decide(approval_id: int, body: Decision) -> dict:
+        with sessions() as s:
+            # Conditional update: of two reviewers clicking at once, exactly one wins.
+            won = s.execute(update(Approval).where(Approval.id == approval_id, Approval.status == "pending")
+                            .values(status="approved" if body.decision == "approve" else "rejected",
+                                    reviewer=body.reviewer, note=body.note or None, decided_at=utcnow())).rowcount
+            s.commit()
+            a = s.get(Approval, approval_id)
+            if a is None:
+                raise HTTPException(404, "no such approval")
+            if not won:
+                raise HTTPException(409, f"already {a.status} by {a.reviewer}")
+            tid = a.ticket_id
+            emit(s, rt.deps.publisher, tid, "decision", f"Decision recorded ({a.status}); queued the run to resume")
+        enqueue("resume", tid)
+        return {"approval": approval_id, "status": a.status, "ticket": tid}
+
+    @app.post("/actions/{action_id}/undo")
+    def undo(action_id: int, body: Undo) -> dict:
+        with sessions() as s:
+            a = s.get(Action, action_id)
+            if a is None:
+                raise HTTPException(404, "no such action")
+            if a.risk != Risk.REVERSIBLE.value:
+                raise HTTPException(409, f"{a.tool} is {a.risk}: it can't be undone")
+            if a.status == "undone":
+                raise HTTPException(409, f"already undone by {a.undone_by}")
+            ran = a.created_at if a.created_at.tzinfo else a.created_at.replace(tzinfo=timezone.utc)
+            if (utcnow() - ran).total_seconds() > cfg.undo_window_s:
+                raise HTTPException(409, f"the undo window ({cfg.undo_window_s // 60} min) has passed")
+            try:
+                undo_diff(s, [DiffLine.model_validate(d) for d in a.diff])
+            except ToolError as e:
+                s.rollback()
+                raise HTTPException(409, f"can't undo: {e}")
+            a.status, a.undone_at, a.undone_by = "undone", utcnow(), body.reviewer
+            s.commit()
+            emit(s, rt.deps.publisher, a.ticket_id, "undo", f"{body.reviewer} undid {a.tool}",
+                 {"action": a.id, "diff": a.diff})
+            return _action(a)
 
     @app.get("/tickets/{ticket_id}/events")
     def stream(ticket_id: str, timeout_s: float = 180.0) -> StreamingResponse:
@@ -153,15 +228,29 @@ def create_app(rt: Runtime | None = None, enqueue: Callable[[str], None] | None 
     return app
 
 
-def _run_quietly(rt: Runtime, ticket_id: str) -> None:
+def _run_quietly(rt: Runtime, job: str, ticket_id: str) -> None:
     try:
-        run_ticket(rt, ticket_id)
+        (run_ticket if job == "run" else resume_ticket)(rt, ticket_id)
     except Exception:  # noqa: BLE001  (already recorded on the ticket)
         pass
 
 
 def _event(e: Event) -> dict:
     return {"id": e.id, "at": e.at, "step": e.step, "message": e.message, "data": e.data}
+
+
+def _approval(a: Approval) -> dict:
+    return {"id": a.id, "ticket_id": a.ticket_id, "status": a.status, "plan": a.plan,
+            "diff": {i: [str(DiffLine.model_validate(d)) for d in lines] for i, lines in a.diff.items()},
+            "evidence": a.evidence, "warnings": a.warnings, "reviewer": a.reviewer, "note": a.note,
+            "created_at": a.created_at, "decided_at": a.decided_at}
+
+
+def _action(a: Action) -> dict:
+    return {"id": a.id, "tool": a.tool, "risk": a.risk, "args": a.args, "status": a.status,
+            "diff": [str(DiffLine.model_validate(d)) for d in a.diff], "key": a.key,
+            "created_at": a.created_at, "undone_by": a.undone_by,
+            "undoable": a.risk == Risk.REVERSIBLE.value and a.status == "done"}
 
 
 def _http_ok(url: str) -> str:

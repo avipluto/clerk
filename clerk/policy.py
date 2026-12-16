@@ -20,6 +20,7 @@ class Step(BaseModel):
 class Plan(BaseModel):
     rule: str                                            # which rule wrote it, e.g. "order_status.v1"
     steps: list[Step]
+    needs_approval: bool = False                         # pause for a human before anything changes
 
 
 class Decision(BaseModel):
@@ -29,7 +30,7 @@ class Decision(BaseModel):
     question: str | None = None
 
 
-NOT_YET = {"change_address", "cancel_order", "double_charge", "damaged_item", "question"}
+NOT_YET = {"change_address", "damaged_item", "question"}
 
 
 def decide(intent: Intent, facts: Facts, *, min_confidence: float) -> Decision:
@@ -42,6 +43,32 @@ def decide(intent: Intent, facts: Facts, *, min_confidence: float) -> Decision:
         return Decision(kind="plan", reason="order status lookup",
                         plan=Plan(rule="order_status.v1",
                                   steps=[Step(tool="get_order_status", args={"order_id": "order_id"})]))
+
+    if intent.issue in ("cancel_order", "double_charge"):
+        oid = facts.get("order_id")
+        if oid is None or not oid.trusted:
+            return Decision(kind="ask", reason="no verified order", question="Which order is this about?")
+
+    if intent.issue == "cancel_order":
+        status = facts.value("order_status")
+        if status == "placed":
+            # Reversible and undoable for an hour, so this rule lets it run without waiting for a human.
+            return Decision(kind="plan", reason="unshipped order: cancel and void the payment",
+                            plan=Plan(rule="cancel_order.v1",
+                                      steps=[Step(tool="cancel_order", args={"order_id": "order_id"})]))
+        if status == "cancelled":
+            return Decision(kind="escalate", reason="the order is already cancelled")
+        return Decision(kind="escalate", reason=f"order is '{status}': it has shipped, so it needs a return, not a cancel")
+
+    if intent.issue == "double_charge":
+        if facts.get("duplicate_payment_id") is None:
+            return Decision(kind="escalate", reason=f"customer reports a double charge, but the order has "
+                                                    f"{facts.value('captured_payments')} captured payment(s)")
+        # Moving money is irreversible: always a human, shown the exact diff.
+        return Decision(kind="plan", reason="duplicate payment found: refund the later one",
+                        plan=Plan(rule="double_charge.v1", needs_approval=True,
+                                  steps=[Step(tool="refund_payment",
+                                              args={"payment_id": "duplicate_payment_id", "amount": "duplicate_amount"})]))
 
     if intent.issue in NOT_YET:
         return Decision(kind="escalate", reason=f"'{intent.issue}' is not automated yet: a teammate handles it")

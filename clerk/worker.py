@@ -10,7 +10,7 @@ from __future__ import annotations
 from celery import Celery
 
 from . import settings as settings_mod
-from .runner import Runtime, make_runtime, run_ticket
+from .runner import Runtime, make_runtime, resume_ticket, run_ticket
 
 cfg = settings_mod.load()
 app = Celery("clerk", broker=cfg.redis_url or "memory://")
@@ -30,3 +30,8 @@ def runtime() -> Runtime:
 @app.task(name="clerk.process_ticket")
 def process_ticket(ticket_id: str) -> None:
     run_ticket(runtime(), ticket_id)
+
+
+@app.task(name="clerk.resume_ticket")
+def resume(ticket_id: str) -> None:
+    resume_ticket(runtime(), ticket_id)

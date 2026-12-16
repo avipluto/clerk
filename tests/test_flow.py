@@ -14,7 +14,7 @@ def test_order_status_with_order_number(rt):
     assert t.llm_calls == 1                                   # one model call: the extractor
     assert t.plan["rule"] == "order_status.v1"
     steps = [e.step for e in t.events]
-    assert steps == ["intake", "fast_path", "extract", "lookup", "policy", "verify", "execute", "respond"]
+    assert steps == ["intake", "fast_path", "extract", "lookup", "policy", "verify", "preview", "execute", "respond"]
 
 
 def test_single_open_order_needs_no_number(rt):
@@ -48,7 +48,7 @@ def test_someone_elses_order_is_not_revealed(rt):
 
 def test_not_yet_automated_issue_is_escalated(rt):
     c, orders = customer_where(rt, lambda os: len(os) >= 1)
-    t = submit(rt, c, f"I was charged twice for order #{orders[0].id}, please refund one")
+    t = submit(rt, c, f"The item in order #{orders[0].id} arrived damaged, the box was crushed")
     assert t.status == "escalated"
     assert "not automated yet" in t.reason
     assert "teammate" in t.reply

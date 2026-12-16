@@ -40,3 +40,18 @@ def ask_reply(name: str, question: str) -> str:
 def escalated_reply(name: str) -> str:
     return (f"Hi {name.split()[0]}, thanks for writing in. A teammate is looking at this "
             "and will get back to you shortly.")
+
+
+def refund_reply(name: str, facts: Facts) -> str:
+    return (f"Hi {name.split()[0]}, you're right: order #{facts.value('order_id')} was charged twice. "
+            f"We've refunded the extra ${facts.value('duplicate_amount')} to your card ending "
+            f"{facts.value('card_last4')}. Banks usually show it within 5–10 business days.")
+
+
+def cancel_reply(name: str, facts: Facts) -> str:
+    card = facts.value("card_last4")
+    paid = f" and the payment on your card ending {card} is voided, so you won't be charged" if card else ""
+    return f"Hi {name.split()[0]}, order #{facts.value('order_id')} is cancelled{paid}."
+
+
+RESOLVED = {"order_status": order_status_reply, "double_charge": refund_reply, "cancel_order": cancel_reply}

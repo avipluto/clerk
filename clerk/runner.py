@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from typing import Iterator
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+from sqlalchemy import select
 
-from .db import Ticket, create_schema, make_engine, make_sessionmaker
+from .db import Approval, Ticket, create_schema, make_engine, make_sessionmaker
 from .events import NullPublisher, RedisPublisher, emit
 from .graph import Deps, build_graph
 from .llm import GatewayLLM, ScriptedLLM
@@ -46,11 +48,50 @@ def make_runtime(cfg: Settings) -> Runtime:
 
 
 def run_ticket(rt: Runtime, ticket_id: str) -> dict:
-    """Run a ticket to the end. Any crash marks it failed (with the error in the timeline)."""
+    """Run a ticket, or carry on with it. Safe to call again for the same ticket (a queue redelivery):
+
+    - never started            -> start from the beginning
+    - stopped half way (crash) -> continue from the last saved step
+    - paused for approval      -> nothing to do until a human decides
+    - finished                 -> nothing to do
+    """
+    return _guarded(rt, ticket_id, lambda graph, cfg: _run(graph, cfg, ticket_id))
+
+
+def resume_ticket(rt: Runtime, ticket_id: str) -> dict | None:
+    """Continue a paused run with the decision recorded on its approval. Also safe to call twice."""
+    def go(graph, cfg):
+        snap = graph.get_state(cfg)
+        if "approval" not in (snap.next or ()):
+            return None                                   # not waiting (already resumed, or never paused)
+        with rt.deps.sessions() as s:
+            a = s.scalar(select(Approval).where(Approval.ticket_id == ticket_id).order_by(Approval.id.desc()))
+            if a is None or a.status == "pending":
+                return None
+            decision = {"decision": "approve" if a.status == "approved" else "reject",
+                        "reviewer": a.reviewer, "note": a.note}
+        return graph.invoke(Command(resume=decision), cfg)
+    return _guarded(rt, ticket_id, go)
+
+
+def _run(graph, cfg, ticket_id: str) -> dict:
+    snap = graph.get_state(cfg)
+    if snap.next:
+        if "approval" in snap.next:
+            return snap.values                            # paused; resume_ticket continues it
+        log.info("ticket %s: continuing from the last checkpoint before %s", ticket_id, snap.next)
+        return graph.invoke(None, cfg)
+    if snap.values:
+        return snap.values                                # already finished
+    return graph.invoke({"ticket_id": ticket_id}, cfg)
+
+
+def _guarded(rt: Runtime, ticket_id: str, fn):
+    """Any crash marks the ticket failed, with the error in the timeline, and re-raises."""
     try:
         with rt.checkpointer() as saver:
             graph = build_graph(rt.deps, saver)
-            return graph.invoke({"ticket_id": ticket_id}, {"configurable": {"thread_id": ticket_id}})
+            return fn(graph, {"configurable": {"thread_id": ticket_id}})
     except Exception as e:
         log.exception("ticket %s failed", ticket_id)
         with rt.deps.sessions() as s:

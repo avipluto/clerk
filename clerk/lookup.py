@@ -55,3 +55,27 @@ def resolve_order(s: Session, customer_id: int, intent: Intent) -> Resolved:
         return Resolved(facts, "We couldn't find any orders on your account. Could you send the order number?")
     recent = (open_orders or orders)[:3]
     return Resolved(facts, "Which order is this about: " + ", ".join(f"#{o.id}" for o in recent) + "?")
+
+
+def gather(s: Session, issue: str, order_id: int) -> list[Fact]:
+    """The trusted facts a policy rule needs about a verified order, read from the database."""
+    o = s.get(Order, order_id)
+    ev = f"orders/{o.id}"
+    facts = [Fact(name="order_status", value=o.status, source="database", evidence=ev),
+             Fact(name="order_total", value=str(o.total), source="database", evidence=ev)]
+    if issue == "double_charge":
+        captured = sorted((p for p in o.payments if p.status == "captured"), key=lambda p: p.id)
+        facts.append(Fact(name="captured_payments", value=len(captured), source="database",
+                          evidence=f"payments of order {o.id}: " + ", ".join(f"#{p.id} {p.amount} {p.status}" for p in o.payments)))
+        same = [p for p in captured if p.amount == captured[0].amount] if captured else []
+        if len(same) >= 2:
+            dup = same[-1]                                   # keep the first charge, refund the later one
+            pev = f"payments/{dup.id} duplicates payments/{same[0].id} (same amount, same order)"
+            facts += [Fact(name="duplicate_payment_id", value=dup.id, source="database", evidence=pev),
+                      Fact(name="duplicate_amount", value=str(dup.amount), source="database", evidence=pev),
+                      Fact(name="card_last4", value=dup.card_last4, source="database", evidence=pev)]
+    if issue == "cancel_order":
+        captured = [p for p in o.payments if p.status == "captured"]
+        if captured:
+            facts += [Fact(name="card_last4", value=captured[0].card_last4, source="database", evidence=ev)]
+    return facts

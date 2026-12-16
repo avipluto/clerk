@@ -63,7 +63,7 @@ class Payment(Base):
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"), index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     card_last4: Mapped[str] = mapped_column(String(4))
-    status: Mapped[str] = mapped_column(String(20))                 # captured | refunded
+    status: Mapped[str] = mapped_column(String(20))                 # captured | refunded | voided
     created_on: Mapped[date] = mapped_column(Date)
     order: Mapped[Order] = relationship(back_populates="payments")
 
@@ -75,7 +75,7 @@ class Ticket(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), index=True)
     text: Mapped[str] = mapped_column(Text)
-    # queued | running | resolved | needs_info | escalated | failed
+    # queued | running | awaiting_approval | resolved | needs_info | escalated | failed
     status: Mapped[str] = mapped_column(String(20), default="queued")
     intent: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     plan: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -98,6 +98,39 @@ class Event(Base):
     message: Mapped[str] = mapped_column(Text)
     data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ticket: Mapped[Ticket] = relationship(back_populates="events")
+
+
+class Approval(Base):
+    """A plan waiting for a human: the exact diff it will apply, the evidence and any warnings."""
+    __tablename__ = "approvals"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ticket_id: Mapped[str] = mapped_column(ForeignKey("tickets.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")   # pending | approved | rejected
+    plan: Mapped[dict] = mapped_column(JSON)
+    diff: Mapped[dict] = mapped_column(JSON)                             # step index -> diff lines
+    evidence: Mapped[list] = mapped_column(JSON)
+    warnings: Mapped[list] = mapped_column(JSON)
+    reviewer: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Action(Base):
+    """Every change a tool made, once. The unique idempotency key stops a retried step running twice."""
+    __tablename__ = "actions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    key: Mapped[str] = mapped_column(String(120), unique=True)           # ticket:step:tool
+    ticket_id: Mapped[str] = mapped_column(ForeignKey("tickets.id"), index=True)
+    tool: Mapped[str] = mapped_column(String(60))
+    risk: Mapped[str] = mapped_column(String(20))
+    args: Mapped[dict] = mapped_column(JSON)
+    diff: Mapped[list] = mapped_column(JSON)
+    approval_id: Mapped[int | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="done")      # done | undone
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    undone_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
 
 TERMINAL = {"resolved", "needs_info", "escalated", "failed"}

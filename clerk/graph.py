@@ -1,11 +1,12 @@
 r"""One ticket's run, as a LangGraph graph.
 
-    intake -> fast_path -> extract -> lookup -> policy -> verify -> execute -> respond
-                               \________\_________\_________\_______________/
-                                 any step may finish early: ask the customer or escalate
+    intake -> fast_path -> extract -> lookup -> policy -> verify -> preview -> [approval] -> execute -> respond
+                               \________\_________\_________\_________\__________\______________/
+                                     any step may finish early: ask the customer or escalate
 
 LangGraph is the workflow engine here, not an agent loop: it runs the steps in order, saves
-the state after each one (checkpointer, keyed by ticket id) and, from M2, pauses for approval.
+the state after each one (checkpointer, keyed by ticket id), and `approval` pauses the run with
+`interrupt` until a human decides. The pause lives in Postgres, so workers can restart meanwhile.
 Only `extract` calls a model. Deciding happens in `policy`, in code.
 """
 from __future__ import annotations
@@ -14,17 +15,20 @@ from dataclasses import dataclass
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import reply as replies
-from .db import Customer, Ticket
+from .db import Action, Approval, Customer, Ticket
 from .events import Publisher, emit
 from .extract import extract
 from .facts import Facts, Intent
 from .llm import LLM
-from .lookup import resolve_order
+from .lookup import gather, resolve_order
 from .policy import Decision, decide
-from .tools import REGISTRY, ToolError
+from .tools import REGISTRY, DiffLine, Risk, ToolError, apply_diff
 from .verify import verify
 
 
@@ -36,7 +40,9 @@ class RunState(TypedDict, total=False):
     intent: dict | None
     facts: list[dict]
     decision: dict | None
-    outcome: str | None          # resolved | ask | escalate
+    diffs: dict[str, list[dict]]     # step index -> the diff its dry run proposed
+    approval_id: int | None
+    outcome: str | None              # resolved | ask | escalate
     reason: str
     question: str | None
     llm_calls: int
@@ -51,6 +57,10 @@ class Deps:
     min_confidence: float = 0.6
 
 
+def idempotency_key(ticket_id: str, step: int, tool: str) -> str:
+    return f"{ticket_id}:{step}:{tool}"
+
+
 def build_graph(deps: Deps, checkpointer: Any = None):
     def log(s: Session, state: RunState, step: str, message: str, data: dict | None = None) -> None:
         emit(s, deps.publisher, state["ticket_id"], step, message, data)
@@ -62,8 +72,8 @@ def build_graph(deps: Deps, checkpointer: Any = None):
             t.status = "running"
             s.commit()
             log(s, state, "intake", f"Ticket from {c.name}", {"customer_id": c.id})
-            return {"customer_id": c.id, "customer_name": c.name, "text": t.text, "facts": [],
-                    "llm_calls": 0, "llm_tokens": 0, "outcome": None}
+            return {"customer_id": c.id, "customer_name": c.name, "text": t.text, "facts": [], "diffs": {},
+                    "approval_id": None, "llm_calls": 0, "llm_tokens": 0, "outcome": None}
 
     def fast_path(state: RunState) -> RunState:
         with deps.sessions() as s:
@@ -99,8 +109,11 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                 return {"facts": facts.dump(), "outcome": "ask", "question": found.question,
                         "reason": "order not identified"}
             oid = facts.get("order_id")
+            if oid is not None:
+                for f in gather(s, intent.issue, oid.value):
+                    facts.add(f)
             log(s, state, "lookup", f"Verified order #{oid.value}" if oid else "No order needed",
-                {"evidence": oid.evidence if oid else None})
+                {"facts": {f["name"]: f["value"] for f in facts.dump() if f["trusted"]}})
         return {"facts": facts.dump()}
 
     def policy(state: RunState) -> RunState:
@@ -108,7 +121,8 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                              min_confidence=deps.min_confidence)
         with deps.sessions() as s:
             if d.kind == "plan":
-                log(s, state, "policy", f"Rule {d.plan.rule}: {len(d.plan.steps)} step(s)", {"plan": d.plan.model_dump()})
+                note = ", needs approval" if d.plan.needs_approval else ""
+                log(s, state, "policy", f"Rule {d.plan.rule}: {len(d.plan.steps)} step(s){note}", {"plan": d.plan.model_dump()})
                 t = s.get(Ticket, state["ticket_id"])
                 t.plan = d.plan.model_dump()
                 s.commit()
@@ -126,26 +140,113 @@ def build_graph(deps: Deps, checkpointer: Any = None):
             log(s, state, "verify", "Plan passed all checks")
         return {}
 
-    def execute(state: RunState) -> RunState:
-        d = Decision.model_validate(state["decision"])
+    def preview(state: RunState) -> RunState:
+        """Dry-run every step that changes data. If the plan needs a human, open an approval."""
+        plan = Decision.model_validate(state["decision"]).plan
         facts = Facts(state["facts"])
+        diffs: dict[str, list[dict]] = {}
         with deps.sessions() as s:
-            for step in d.plan.steps:
+            for i, step in enumerate(plan.steps):
+                tool = REGISTRY[step.tool]
+                if tool.dry_run is None:
+                    continue
+                try:
+                    lines = tool.dry_run(s, {p: facts.value(f) for p, f in step.args.items()})
+                except ToolError as e:
+                    log(s, state, "preview", f"{tool.name} can't run: {e}")
+                    return {"outcome": "escalate", "reason": f"dry run failed: {e}"}
+                diffs[str(i)] = [d.model_dump(mode="json") for d in lines]
+            shown = [str(DiffLine.model_validate(d)) for lines in diffs.values() for d in lines]
+            if not plan.needs_approval:
+                log(s, state, "preview", "Changes: " + "; ".join(shown) if shown else "No changes (read only)",
+                    {"diff": diffs})
+                return {"diffs": diffs}
+            used = {f for step in plan.steps for f in step.args.values()} | {"order_id"}
+            evidence = [{"fact": f.name, "value": f.value, "evidence": f.evidence}
+                        for f in (facts.get(n) for n in sorted(used)) if f is not None]
+            claimed = facts.value("claimed_order_ids") or []
+            warnings = [f"The message also mentions order(s) {', '.join(f'#{o}' for o in claimed if o != facts.value('order_id'))}"
+                        " that this plan does not touch"] if set(claimed) - {facts.value("order_id")} else []
+            # A worker that died after this commit but before the checkpoint re-runs this node: reuse the row.
+            a = s.scalar(select(Approval).where(Approval.ticket_id == state["ticket_id"], Approval.status == "pending"))
+            if a is None:
+                a = Approval(ticket_id=state["ticket_id"], plan=plan.model_dump(), diff=diffs,
+                             evidence=evidence, warnings=warnings)
+                s.add(a)
+            t = s.get(Ticket, state["ticket_id"])
+            t.status = "awaiting_approval"
+            s.commit()
+            log(s, state, "preview", "Waiting for approval: " + "; ".join(shown),
+                {"approval_id": a.id, "diff": diffs})
+            return {"diffs": diffs, "approval_id": a.id}
+
+    def approval(state: RunState) -> RunState:
+        # Pauses here; the run resumes from the checkpoint with the reviewer's decision.
+        # Nothing before interrupt() may have side effects: on resume this node runs again from the top.
+        decision = interrupt({"approval_id": state["approval_id"], "diff": state["diffs"]})
+        with deps.sessions() as s:
+            who, note = decision.get("reviewer") or "a reviewer", decision.get("note") or ""
+            if decision.get("decision") != "approve":
+                log(s, state, "approval", f"Rejected by {who}" + (f": {note}" if note else ""))
+                return {"outcome": "escalate", "reason": f"rejected by {who}" + (f": {note}" if note else "")}
+            t = s.get(Ticket, state["ticket_id"])
+            t.status = "running"
+            s.commit()
+            log(s, state, "approval", f"Approved by {who}" + (f": {note}" if note else ""))
+        return {}
+
+    def execute(state: RunState) -> RunState:
+        plan = Decision.model_validate(state["decision"]).plan
+        facts = Facts(state["facts"])
+        tid = state["ticket_id"]
+        with deps.sessions() as s:
+            for i, step in enumerate(plan.steps):
                 tool = REGISTRY[step.tool]
                 args = {p: facts.value(f) for p, f in step.args.items()}
+                if tool.risk is Risk.SAFE:
+                    try:
+                        for f in tool.read(s, args):
+                            facts.add(f)
+                    except ToolError as e:
+                        log(s, state, "execute", f"{tool.name} failed: {e}")
+                        return {"facts": facts.dump(), "outcome": "escalate", "reason": f"tool failed: {e}"}
+                    log(s, state, "execute", f"Ran {tool.name} (safe)", {"tool": tool.name, "args": args})
+                    continue
+
+                key = idempotency_key(tid, i, tool.name)
+                if s.scalar(select(Action.id).where(Action.key == key)) is not None:
+                    log(s, state, "execute", f"{tool.name} already done (idempotency key {key}); not repeating it")
+                    continue
+                proposed = [DiffLine.model_validate(d) for d in state["diffs"][str(i)]]
                 try:
-                    for f in tool.run(s, args):
-                        facts.add(f)
+                    try:                                    # the data may have moved since the preview / approval
+                        now = tool.dry_run(s, args)
+                    except ToolError as e:
+                        raise ToolError(f"the data changed since the change was previewed ({e})") from e
+                    if now != proposed:
+                        raise ToolError("the data changed since the change was previewed")
+                    apply_diff(s, proposed)
+                    s.add(Action(key=key, ticket_id=tid, tool=tool.name, risk=tool.risk.value, args=args,
+                                 diff=[d.model_dump(mode="json") for d in proposed],
+                                 approval_id=state.get("approval_id")))
+                    s.commit()                              # the change and its record land together, once
+                except IntegrityError:                      # another worker committed this step first
+                    s.rollback()
+                    log(s, state, "execute", f"{tool.name} already done by another worker; not repeating it")
+                    continue
                 except ToolError as e:
-                    log(s, state, "execute", f"{tool.name} failed: {e}")
-                    return {"facts": facts.dump(), "outcome": "escalate", "reason": f"tool failed: {e}"}
-                log(s, state, "execute", f"Ran {tool.name} ({tool.risk.value})", {"tool": tool.name, "args": args})
+                    s.rollback()
+                    log(s, state, "execute", f"{tool.name} stopped: {e}")
+                    return {"facts": facts.dump(), "outcome": "escalate", "reason": f"{tool.name} stopped: {e}"}
+                log(s, state, "execute", f"Applied {tool.name} ({tool.risk.value}): "
+                    + "; ".join(str(d) for d in proposed), {"tool": tool.name, "args": args, "key": key})
         return {"facts": facts.dump(), "outcome": "resolved"}
 
     def respond(state: RunState) -> RunState:
         outcome, name = state.get("outcome"), state.get("customer_name", "there")
         if outcome == "resolved":
-            text, status = replies.order_status_reply(name, Facts(state["facts"])), "resolved"
+            issue = (state.get("intent") or {}).get("issue", "order_status")
+            text, status = replies.RESOLVED[issue](name, Facts(state["facts"])), "resolved"
         elif outcome == "ask":
             text, status = replies.ask_reply(name, state.get("question") or "which order is this about?"), "needs_info"
         else:
@@ -162,9 +263,15 @@ def build_graph(deps: Deps, checkpointer: Any = None):
     def next_or_respond(nxt: str):
         return lambda state: "respond" if state.get("outcome") else nxt
 
+    def after_preview(state: RunState) -> str:
+        if state.get("outcome"):
+            return "respond"
+        return "approval" if state.get("approval_id") else "execute"
+
     g = StateGraph(RunState)
     for name, fn in [("intake", intake), ("fast_path", fast_path), ("extract", extract_step), ("lookup", lookup),
-                     ("policy", policy), ("verify", verify_step), ("execute", execute), ("respond", respond)]:
+                     ("policy", policy), ("verify", verify_step), ("preview", preview), ("approval", approval),
+                     ("execute", execute), ("respond", respond)]:
         g.add_node(name, fn)
     g.add_edge(START, "intake")
     g.add_edge("intake", "fast_path")
@@ -172,7 +279,9 @@ def build_graph(deps: Deps, checkpointer: Any = None):
     g.add_conditional_edges("extract", next_or_respond("lookup"), ["lookup", "respond"])
     g.add_conditional_edges("lookup", next_or_respond("policy"), ["policy", "respond"])
     g.add_conditional_edges("policy", next_or_respond("verify"), ["verify", "respond"])
-    g.add_conditional_edges("verify", next_or_respond("execute"), ["execute", "respond"])
+    g.add_conditional_edges("verify", next_or_respond("preview"), ["preview", "respond"])
+    g.add_conditional_edges("preview", after_preview, ["approval", "execute", "respond"])
+    g.add_conditional_edges("approval", next_or_respond("execute"), ["execute", "respond"])
     g.add_edge("execute", "respond")
     g.add_edge("respond", END)
     return g.compile(checkpointer=checkpointer)

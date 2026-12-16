@@ -44,7 +44,7 @@ def test_facts_from_customer_text_are_untrusted():
 
 @pytest.fixture
 def risky_tool():
-    t = Tool("refund", Risk.IRREVERSIBLE, ("payment_id", "amount"), lambda s, a: [], "test only")
+    t = Tool("refund", Risk.IRREVERSIBLE, ("payment_id", "amount"), "test only", dry_run=lambda s, a: [])
     tools.REGISTRY[t.name] = t
     yield t
     del tools.REGISTRY[t.name]
@@ -54,7 +54,8 @@ def test_taint_rule_blocks_untrusted_argument_to_risky_tool(risky_tool):
     facts = Facts()
     facts.add(Fact(name="payment_id", value=7, source="database"))
     facts.add(Fact(name="claimed_amount", value=5000, source="customer_text"))
-    plan = Plan(rule="t", steps=[Step(tool="refund", args={"payment_id": "payment_id", "amount": "claimed_amount"})])
+    plan = Plan(rule="t", needs_approval=True,
+                steps=[Step(tool="refund", args={"payment_id": "payment_id", "amount": "claimed_amount"})])
     problems = verify(plan, facts)
     assert any("untrusted 'claimed_amount'" in p for p in problems)
 
@@ -63,8 +64,11 @@ def test_taint_rule_allows_trusted_arguments(risky_tool):
     facts = Facts()
     facts.add(Fact(name="payment_id", value=7, source="database"))
     facts.add(Fact(name="dup_amount", value=49, source="database"))
-    plan = Plan(rule="t", steps=[Step(tool="refund", args={"payment_id": "payment_id", "amount": "dup_amount"})])
+    plan = Plan(rule="t", needs_approval=True,
+                steps=[Step(tool="refund", args={"payment_id": "payment_id", "amount": "dup_amount"})])
     assert verify(plan, facts) == []
+    plan.needs_approval = False
+    assert verify(plan, facts) == ["step 1: irreversible tool 'refund' in a plan that skips approval"]
 
 
 def test_verify_catches_unknown_tools_bad_args_and_long_plans():

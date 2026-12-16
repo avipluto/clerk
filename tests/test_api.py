@@ -3,12 +3,12 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from clerk.api import create_app
-from clerk.runner import run_ticket
+from clerk.runner import resume_ticket, run_ticket
 from tests.conftest import customer_where
 
 
 def make_client(rt):
-    return TestClient(create_app(rt, enqueue=lambda tid: run_ticket(rt, tid)))
+    return TestClient(create_app(rt, enqueue=lambda job, tid: (run_ticket if job == "run" else resume_ticket)(rt, tid)))
 
 
 def test_ticket_round_trip(rt):

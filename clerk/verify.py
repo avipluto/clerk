@@ -24,6 +24,8 @@ def verify(plan: Plan, facts: Facts) -> list[str]:
         if tool is None:
             problems.append(f"step {i}: unknown tool '{step.tool}'")
             continue
+        if tool.risk is Risk.IRREVERSIBLE and not plan.needs_approval:
+            problems.append(f"step {i}: irreversible tool '{tool.name}' in a plan that skips approval")
         if set(step.args) != set(tool.params):
             problems.append(f"step {i}: {tool.name} takes {sorted(tool.params)}, got {sorted(step.args)}")
         for param, fact_name in step.args.items():

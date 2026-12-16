@@ -21,6 +21,7 @@ class Settings:
     llm_timeout_s: float = 120.0
     checkpointer: str = "memory"           # "postgres" or "memory"
     min_confidence: float = 0.6            # below this the extractor's reading is not trusted to act on
+    undo_window_s: int = 3600              # reversible actions can be undone this long after they ran
 
     @property
     def checkpoint_dsn(self) -> str:
@@ -42,4 +43,5 @@ def load() -> Settings:
         llm_timeout_s=float(env("CLERK_LLM_TIMEOUT_S", str(d.llm_timeout_s))),
         checkpointer=env("CLERK_CHECKPOINTER", d.checkpointer),
         min_confidence=float(env("CLERK_MIN_CONFIDENCE", str(d.min_confidence))),
+        undo_window_s=int(env("CLERK_UNDO_WINDOW_S", str(d.undo_window_s))),
     )
