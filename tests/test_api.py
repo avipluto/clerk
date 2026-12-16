@@ -42,3 +42,33 @@ def test_health_and_demo_customers(rt):
     assert client.get("/health").json()["database"] == "ok"
     people = client.get("/demo/customers?limit=3").json()
     assert len(people) == 3 and "orders" in people[0]
+
+
+def test_inbox_and_metrics(rt):
+    api = make_client(rt)
+    c, orders = customer_where(rt, lambda os: any(o.status == "shipped" for o in os))
+    oid = next(o for o in orders if o.status == "shipped").id
+    api.post("/tickets", json={"customer_email": c.email, "text": f"where is order {oid}?"})
+    api.post("/tickets", json={"customer_email": c.email, "text": "hello??"})
+    inbox = api.get("/tickets").json()
+    assert len(inbox) == 2 and {t["status"] for t in inbox} == {"resolved", "escalated"}
+    assert inbox[0]["customer"]["email"] == c.email and "fast_path" in inbox[0]
+    assert [t["status"] for t in api.get("/tickets", params={"status": "resolved"}).json()] == ["resolved"]
+    m = api.get("/metrics").json()
+    assert m["tickets"] == 2 and m["by_status"] == {"resolved": 1, "escalated": 1}
+    assert m["escalation_rate"] == 0.5 and m["resolved"] == 1 and m["no_llm_share"] == 0
+    assert m["by_day"][0]["tickets"] == 2 and m["pending_approvals"] == 0
+
+
+def test_serves_the_react_app(rt, tmp_path):
+    import dataclasses
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<!doctype html><title>Clerk</title>", encoding="utf-8")
+    (tmp_path / "assets" / "app.js").write_text("console.log(1)", encoding="utf-8")
+    rt2 = dataclasses.replace(rt, settings=dataclasses.replace(rt.settings, web_dir=str(tmp_path)))
+    api = TestClient(create_app(rt2, enqueue=lambda job, tid: None))
+    page = api.get("/")
+    assert page.status_code == 200 and "<title>Clerk</title>" in page.text
+    assert page.headers["cache-control"] == "no-cache"          # a new build is picked up at once
+    assert api.get("/assets/app.js").status_code == 200
+    assert api.get("/tickets").status_code == 200               # the API is still the API

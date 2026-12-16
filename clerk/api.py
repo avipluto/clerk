@@ -1,6 +1,7 @@
 """HTTP API.
 
 POST /tickets               a customer writes in; the ticket is queued and processed in the background
+GET  /tickets               the inbox: newest first, filter by status
 GET  /tickets/{id}          its status, reply, intent, plan and full timeline
 GET  /tickets/{id}/events   the timeline live, as server-sent events, until the run ends
 GET  /approvals              plans waiting for a human: the exact diff, the evidence, warnings
@@ -8,7 +9,9 @@ POST /approvals/{id}/decision   approve or reject; the paused run resumes from i
 POST /actions/{id}/undo     undo a reversible change (within the undo window)
 GET  /patterns              what the learning loop found; POST /patterns/mine looks for new ones
 POST /patterns/{id}/replay  the promotion gate (background); then /promote or /reject, by a human
+GET  /metrics               LLM calls and tokens per ticket, escalations, the share resolved with no LLM call, by day
 GET  /health                database, Redis, Chroma and the gateway
+/                           the React app (web/), when it has been built
 GET  /demo/customers        a few demo customers and their orders, to try things with
 """
 from __future__ import annotations
@@ -19,11 +22,15 @@ import time
 from datetime import timezone
 from typing import Callable, Iterator, Literal
 
+from collections import defaultdict
+from pathlib import Path
+
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 
 from . import settings as settings_mod
 from . import learning
@@ -78,6 +85,36 @@ def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
 
     app = FastAPI(title="Clerk", version="0.1.0",
                   description="Multi-agent support system: the LLM translates, code decides.")
+
+    @app.get("/tickets")
+    def tickets(status: str | None = None, limit: int = 100) -> list[dict]:
+        with sessions() as s:
+            q = select(Ticket).order_by(Ticket.created_at.desc()).limit(max(1, min(limit, 500)))
+            if status:
+                q = q.where(Ticket.status == status)
+            rows = list(s.scalars(q))
+            fast = _fast_path_ids(s, [t.id for t in rows])
+            names = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_({t.customer_id for t in rows})))}
+            return [{"id": t.id, "status": t.status, "text": t.text, "reason": t.reason,
+                     "issue": (t.intent or {}).get("issue"), "rule": (t.plan or {}).get("rule"),
+                     "customer": {"name": names[t.customer_id].name, "email": names[t.customer_id].email},
+                     "llm_calls": t.llm_calls, "llm_tokens": t.llm_tokens, "fast_path": t.id in fast,
+                     "created_at": t.created_at, "updated_at": t.updated_at} for t in rows]
+
+    @app.get("/metrics")
+    def metrics() -> dict:
+        with sessions() as s:
+            rows = list(s.execute(select(Ticket.id, Ticket.status, Ticket.llm_calls, Ticket.llm_tokens,
+                                         Ticket.created_at)))
+            fast = _fast_path_ids(s, None)
+            pending = s.scalar(select(func.count()).select_from(Approval).where(Approval.status == "pending"))
+            actions = dict(s.execute(select(Action.status, func.count()).group_by(Action.status)).all())
+            promoted = s.scalar(select(func.count()).select_from(Pattern).where(Pattern.status == "promoted"))
+        days: dict[str, list] = defaultdict(list)
+        for r in rows:
+            days[r.created_at.date().isoformat()].append(r)
+        return {**_summary(rows, fast), "pending_approvals": pending, "actions": actions, "promoted_patterns": promoted,
+                "by_day": [{"day": d, **_summary(rs, fast)} for d, rs in sorted(days.items())]}
 
     @app.post("/tickets", status_code=202)
     def new_ticket(body: NewTicket) -> dict:
@@ -266,6 +303,15 @@ def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
             raise HTTPException(503, checks)
         return checks
 
+    web = Path(cfg.web_dir) if cfg.web_dir else Path(__file__).resolve().parent.parent / "web" / "dist"
+    if (web / "index.html").exists():
+        app.mount("/assets", StaticFiles(directory=web / "assets"), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        def index() -> FileResponse:
+            # Always revalidated, so a new build is picked up at once; the hashed assets it names can be cached.
+            return FileResponse(web / "index.html", headers={"Cache-Control": "no-cache"})
+
     @app.get("/demo/customers")
     def demo_customers(limit: int = 5) -> list[dict]:
         with sessions() as s:
@@ -288,6 +334,29 @@ def _run_quietly(rt: Runtime, job: str, ticket_id: str) -> None:
         (run_ticket if job == "run" else resume_ticket)(rt, ticket_id)
     except Exception:  # noqa: BLE001  (already recorded on the ticket)
         pass
+
+
+def _fast_path_ids(s, ids: list[str] | None) -> set[str]:
+    """Tickets a promoted pattern read instead of the LLM."""
+    q = select(Event.ticket_id).where(Event.step == "fast_path", Event.message.like("Read as%"))
+    if ids is not None:
+        q = q.where(Event.ticket_id.in_(ids))
+    return set(s.scalars(q))
+
+
+def _summary(rows, fast: set[str]) -> dict:
+    n = len(rows)
+    resolved = [r for r in rows if r.status == "resolved"]
+    by_status: dict[str, int] = defaultdict(int)
+    for r in rows:
+        by_status[r.status] += 1
+    return {"tickets": n, "by_status": dict(by_status),
+            "llm_calls_per_ticket": round(sum(r.llm_calls for r in rows) / n, 2) if n else 0,
+            "tokens_per_ticket": round(sum(r.llm_tokens for r in rows) / n) if n else 0,
+            "escalation_rate": round(by_status["escalated"] / n, 3) if n else 0,
+            "resolved": len(resolved), "resolved_without_llm": sum(r.llm_calls == 0 for r in resolved),
+            "no_llm_share": round(sum(r.llm_calls == 0 for r in resolved) / len(resolved), 3) if resolved else 0,
+            "read_by_fast_path": sum(r.id in fast for r in rows)}
 
 
 def _event(e: Event) -> dict:

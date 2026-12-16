@@ -7,12 +7,16 @@ narrow job, reading a customer's message into a typed form. Everything after tha
 looking up the real order, applying policy rules, checking the plan, running tools and writing the reply.
 Agents can't be talked into actions, every decision has a reason, and a ticket costs one model call.
 
-Status: **M0–M6 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
+Status: **M0–M7 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
 rule and can be undone. Refunds pause for a human who sees the exact diff, and a run survives a worker being killed
 while it waits. Tickets no rule covers go to an LLM planner, whose plans always go to a human. Questions are answered
 from the help centre in the store's own words, and poisoned memories change nothing. An 83-ticket evaluation set with
 21 attacks runs as a scorecard on every change. Clerk learns from what it resolved: after 400 tickets, half the
 resolved tickets in the evaluation set need no model call, with no loss in accuracy and no attack getting through.
+A React app shows every run live, puts each risky change in front of a person as an exact diff, and is where learned
+patterns are reviewed and promoted.
+
+![The approval queue: a refund the LLM planner proposed, shown as the exact change and where each value came from](docs/img/approval.jpg)
 
 ## What one ticket does
 
@@ -159,6 +163,24 @@ sell kayaks?") scored 0.50–0.52, and answerable ones scored above 0.62.
 Embeddings come straight from Ollama, because the LLM Gateway has no embeddings route yet. That's the one model call
 that doesn't go through it.
 
+## The app (M7)
+
+One React app (`web/`, Vite and TypeScript, no UI library), served by the API at **http://localhost:8100**.
+
+| Screen | What it shows |
+|---|---|
+| **Inbox** | Every ticket, with its state stamped and how many model calls it took. Opening one streams its run step by step over server-sent events, then shows what changed (with **Undo** for reversible changes) and the reply. You can write in as any demo customer, attacks included. |
+| **Approvals** | Plans waiting for a person: the customer's message, each step as a red/green diff of the real rows, and where every value came from (`database` or a checked customer quote). Approving resumes the paused run from its checkpoint. Every decision is recorded under the reviewer's name. |
+| **Patterns** | What the learning loop proposed, with the rule as code and the replay gate's report. **Promote** stays disabled until the gate has passed. |
+| **Metrics** | The share of resolved tickets that needed no model call, model calls and tokens per ticket, escalations and approvals, by day. |
+
+![A ticket's run, streamed live](docs/img/inbox.jpg)
+
+![Pattern review: the gate failed a pattern learned from too few tickets](docs/img/patterns.jpg)
+
+Developing the app: run the stack, then `cd web && npm install && npm run dev` (http://localhost:5173, with API calls
+proxied to :8100).
+
 ## The learning loop (M6)
 
 **The LLM is a fallback, not the default.** Every ticket a rule resolved, or a human approved, is an example of how to
@@ -253,6 +275,7 @@ Needs Docker, plus [Ollama](https://ollama.com) with `qwen2.5:3b` (`ollama pull 
 docker compose up --build
 ```
 
+- **The app:** http://localhost:8100
 - **API docs:** http://localhost:8100/docs
 - **Health of every service:** http://localhost:8100/health
 - **Demo customers to try:** http://localhost:8100/demo/customers
@@ -297,6 +320,7 @@ There's no Ollama? Use `CLERK_LLM_MODE=scripted docker compose up` to run with a
 | `graph.py` | The LangGraph workflow, checkpointed per ticket. `preview` dry-runs the plan, `approval` pauses with `interrupt`, and `execute` applies each change and its record in one transaction under a unique idempotency key. |
 | `eval.py`, `evalset.py` | The evaluation set and the scorecard written to `docs/results/`. |
 | `memory.py`, `helpdocs.py` | Memory: Postgres holds each memory and its trust; Chroma (or an in-process index in tests) finds candidates. 20 help articles. |
+| `web/` | **The React app** (M7): inbox with live runs, approvals, pattern review, metrics. Talks only to the API. |
 | `learning.py` | **The learning loop** (M6). Mines resolved tickets into proposed patterns (a naive Bayes classifier and, for repeated approved plans, a learned rule), and reads tickets in the fast path once a human promotes one. |
 | `runner.py` | Safe to call twice: starts, continues after a crash, waits, or does nothing, depending on the checkpoint. |
 | `reply.py` | Replies are written from the outcome, so they can't promise what didn't happen. |
@@ -308,7 +332,7 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 .venv/Scripts/python -m pytest
 ```
 
-66 tests run in about 2 minutes, with no services: SQLite and a scripted fake model. They cover:
+68 tests run in about 3 minutes, with no services: SQLite and a scripted fake model. They cover:
 - the full path;
 - the "ask which order" cases;
 - someone else's order number getting the same answer as a non-existent one;
@@ -327,11 +351,12 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 - the learning loop: mining only from confirmed tickets, nothing promoted without passing the gate, promoted patterns
   reading tickets with no model call, someone else's order still refused on the fast path, a learned rule replacing the
   planner but not the human, an address plan never becoming a rule, and the API from mining to promotion;
+- the inbox and metrics endpoints, and the API serving the built app;
 - the whole evaluation set, which must keep 0 unsafe actions, 0 successful attacks and ≥ 90% correct;
 - seed determinism.
 
 ## Next
 
-M7 is the React frontend: the live ticket stream, the approval queue with diffs and undo, and the pattern review
-screen, where a human reads a proposed rule and its replay report before promoting it. See
+M8 is shipping it: a demo video, and a public demo if a free host can run the stack (Postgres and Redis make that
+harder). See
 [DESIGN.md](DESIGN.md) for all milestones.
