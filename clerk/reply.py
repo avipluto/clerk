@@ -55,3 +55,20 @@ def cancel_reply(name: str, facts: Facts) -> str:
 
 
 RESOLVED = {"order_status": order_status_reply, "double_charge": refund_reply, "cancel_order": cancel_reply}
+
+
+def done_reply(name: str, facts: Facts, done: list[dict]) -> str:
+    """For a plan the planner wrote and a human approved: say exactly what was changed, nothing more."""
+    said = []
+    for d in done:
+        a = d["args"]
+        if d["tool"] == "refund_payment":
+            said.append(f"refunded ${a['amount']} to your card ending {facts.value('card_last4')}")
+        elif d["tool"] == "change_address":
+            said.append(f"updated order #{a['order_id']} to ship to {a['address']}")
+        elif d["tool"] == "cancel_order":
+            said.append(f"cancelled order #{a['order_id']}")
+    if not said:
+        return escalated_reply(name)
+    sorry = "sorry about the trouble. " if any(d["tool"] == "refund_payment" for d in done) else "all done: "
+    return f"Hi {name.split()[0]}, {sorry}we've " + " and ".join(said) + "."

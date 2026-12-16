@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import settings as settings_mod
-from .db import Customer, Order, Payment, Shipment, create_schema, make_engine, make_sessionmaker
+from .db import Customer, Order, Payment, Shipment, address_for, create_schema, make_engine, make_sessionmaker
 
 FIRST = ["Asha", "Ben", "Chen", "Divya", "Elena", "Farid", "Grace", "Hiro", "Isla", "Jonas", "Kavya", "Liam",
          "Maya", "Noah", "Olu", "Priya", "Quinn", "Rahul", "Sara", "Tomas", "Uma", "Vikram", "Wen", "Yusuf", "Zoe"]
@@ -54,7 +54,8 @@ def build(s: Session, *, today: date, customers: int = 200, orders: int = 1000, 
             delivered = placed + timedelta(days=rng.randint(3, 6))
         if rng.random() < 0.03:
             order_status, ship_status, eta, delivered = "cancelled", "processing", None, None
-        s.add(Order(id=oid, customer_id=rng.randint(1, customers), placed_on=placed, status=order_status,
+        cid = rng.randint(1, customers)
+        s.add(Order(id=oid, customer_id=cid, placed_on=placed, status=order_status, ship_to=address_for(cid),
                     total=total, items=", ".join(name for name, _ in picks)))
         s.add(Shipment(id=oid, order_id=oid, carrier=rng.choice(CARRIERS),
                        tracking=f"TRK{rng.randint(10**8, 10**9 - 1)}", status=ship_status, eta=eta,

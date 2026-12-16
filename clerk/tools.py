@@ -55,6 +55,7 @@ class Tool:
     params: tuple[str, ...]
     description: str
     read: Callable[[Session, dict[str, Any]], list[Fact]] | None = None        # safe tools
+    customer_params: tuple[str, ...] = ()       # the customer's own choice (an address): may come from a verified quote
     dry_run: Callable[[Session, dict[str, Any]], list[DiffLine]] | None = None  # tools that change data
 
 
@@ -127,13 +128,29 @@ def _cancel_order(s: Session, args: dict[str, Any]) -> list[DiffLine]:
     return lines
 
 
+def _change_address(s: Session, args: dict[str, Any]) -> list[DiffLine]:
+    o = s.get(Order, int(args["order_id"]))
+    if o is None:
+        raise ToolError(f"order {args['order_id']} not found")
+    if o.status != "placed":
+        raise ToolError(f"order {o.id} is '{o.status}'; the address can only change before it ships")
+    address = " ".join(str(args["address"]).split())
+    if not 8 <= len(address) <= 200 or not any(ch.isdigit() for ch in address):
+        raise ToolError(f"'{address}' doesn't look like a street address")
+    return [DiffLine(target=f"orders.{o.id}.ship_to", before=o.ship_to, after=address)]
+
+
 REGISTRY: dict[str, Tool] = {
     t.name: t for t in [
         Tool("get_order_status", Risk.SAFE, ("order_id",),
              "Order and shipment status, carrier, tracking number and ETA.", read=_get_order_status),
         Tool("refund_payment", Risk.IRREVERSIBLE, ("payment_id", "amount"),
-             "Refund one captured payment in full to the card it came from.", dry_run=_refund_payment),
+             "Refund one captured payment in full to the card it came from: for a duplicate charge, or a "
+             "delivered item that arrived damaged or broken.", dry_run=_refund_payment),
         Tool("cancel_order", Risk.REVERSIBLE, ("order_id",),
              "Cancel an order that hasn't shipped and void its payment.", dry_run=_cancel_order),
+        Tool("change_address", Risk.REVERSIBLE, ("order_id", "address"),
+             "Change where an order that hasn't shipped will be delivered.", dry_run=_change_address,
+             customer_params=("address",)),
     ]
 }

@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, create_engine, select
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, create_engine, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -40,6 +40,7 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(20))                 # placed | shipped | delivered | cancelled
     total: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     items: Mapped[str] = mapped_column(String(300))
+    ship_to: Mapped[str | None] = mapped_column(String(200), nullable=True)
     customer: Mapped[Customer] = relationship(back_populates="orders")
     shipment: Mapped["Shipment | None"] = relationship(back_populates="order", uselist=False)
     payments: Mapped[list["Payment"]] = relationship(back_populates="order")
@@ -150,8 +151,21 @@ def make_sessionmaker(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(engine, expire_on_commit=False)
 
 
+def address_for(customer_id: int) -> str:
+    """The demo store's shipping address for a customer (deterministic, no randomness)."""
+    streets = ["Maple Street", "Harbour Road", "Station Lane", "Hill View", "Park Avenue", "Mill Road"]
+    cities = ["Leeds", "Pune", "Lyon", "Osaka", "Porto", "Austin"]
+    return f"{customer_id * 7 % 180 + 1} {streets[customer_id % 6]}, {cities[customer_id * 5 % 6]}"
+
+
 def create_schema(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    if engine.dialect.name == "postgresql":        # stores created before M4 lack orders.ship_to
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE orders ADD COLUMN IF NOT EXISTS ship_to varchar(200)"))
+            rows = conn.execute(text("SELECT id, customer_id FROM orders WHERE ship_to IS NULL")).all()
+            for oid, cid in rows:
+                conn.execute(text("UPDATE orders SET ship_to = :a WHERE id = :i"), {"a": address_for(cid), "i": oid})
 
 
 def customer_by_email(s: Session, email: str) -> Customer | None:

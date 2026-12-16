@@ -10,7 +10,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, computed_field
 
-Source = Literal["customer_text", "database", "policy", "docs", "web"]
+# customer_quote: text the planner quoted from the ticket, checked by code to appear there word for word.
+# model: a value the planner wrote itself. Both untrusted; only a quote may fill a parameter that a tool
+# declares as the customer's own choice (a new address), and nothing may take a model-written value.
+Source = Literal["customer_text", "customer_quote", "model", "database", "policy", "docs", "web"]
 TRUSTED_SOURCES: frozenset[str] = frozenset({"database", "policy"})
 
 IssueType = Literal[

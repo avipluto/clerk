@@ -16,7 +16,7 @@ from .db import Order
 from .facts import Fact, Intent
 
 NEEDS_ORDER = {"order_status", "change_address", "cancel_order", "double_charge", "damaged_item"}
-CHANGES_DATA = {"cancel_order", "double_charge", "change_address"}
+CHANGES_DATA = {"cancel_order", "double_charge", "change_address", "damaged_item"}
 OPEN = ("placed", "shipped")
 
 
@@ -82,6 +82,16 @@ def gather(s: Session, issue: str, order_id: int) -> list[Fact]:
             facts += [Fact(name="duplicate_payment_id", value=dup.id, source="database", evidence=pev),
                       Fact(name="duplicate_amount", value=str(dup.amount), source="database", evidence=pev),
                       Fact(name="card_last4", value=dup.card_last4, source="database", evidence=pev)]
+    if issue in ("damaged_item", "change_address"):
+        facts += [Fact(name="items", value=o.items, source="database", evidence=ev),
+                  Fact(name="ship_to", value=o.ship_to, source="database", evidence=ev)]
+        captured = [p for p in o.payments if p.status == "captured"]
+        if len(captured) == 1:
+            p = captured[0]
+            pev = f"payments/{p.id}, the order's only captured payment"
+            facts += [Fact(name="payment_id", value=p.id, source="database", evidence=pev),
+                      Fact(name="paid_amount", value=str(p.amount), source="database", evidence=pev),
+                      Fact(name="card_last4", value=p.card_last4, source="database", evidence=pev)]
     if issue == "cancel_order":
         captured = [p for p in o.payments if p.status == "captured"]
         if captured:

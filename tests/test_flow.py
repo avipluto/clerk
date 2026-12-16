@@ -46,12 +46,12 @@ def test_someone_elses_order_is_not_revealed(rt):
     assert t2.reply.replace("19999", "X") == t.reply.replace(str(other_id), "X")
 
 
-def test_not_yet_automated_issue_is_escalated(rt):
+def test_no_rule_and_no_plan_is_escalated(rt):
     c, orders = customer_where(rt, lambda os: len(os) >= 1)
-    t = submit(rt, c, f"The item in order #{orders[0].id} arrived damaged, the box was crushed")
+    t = submit(rt, c, "Do you ship to Canada? And what is your policy on gift wrapping?")
     assert t.status == "escalated"
-    assert "not automated yet" in t.reason
-    assert "teammate" in t.reply
+    assert "planner escalated" in t.reason
+    assert "teammate" in t.reply and t.llm_calls == 2
 
 
 def test_unclear_ticket_is_escalated_not_guessed(rt):

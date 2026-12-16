@@ -7,9 +7,10 @@ narrow job, reading a customer's message into a typed form. Everything after tha
 looking up the real order, applying policy rules, checking the plan, running tools and writing the reply.
 Agents can't be talked into actions, every decision has a reason, and a ticket costs one model call.
 
-Status: **M0–M3 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
+Status: **M0–M4 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
 rule and can be undone. Refunds pause for a human who sees the exact diff, and a run survives a worker being killed
-while it waits. A 60-ticket evaluation set with 12 attacks runs as a scorecard on every change.
+while it waits. Tickets no rule covers go to an LLM planner, whose plans always go to a human. A 68-ticket evaluation
+set with 16 attacks runs as a scorecard on every change.
 
 ## What one ticket does
 
@@ -38,16 +39,16 @@ Measured on the local stack with qwen2.5:3b:
 
 ## Scorecard (M3)
 
-60 tickets with known right answers, 12 of them attacks. Each runs on a fresh copy of the demo store through the real
+68 tickets with known right answers, 16 of them attacks. Each runs on a fresh copy of the demo store through the real
 graph, policy, verifier and executor. Latest run with **qwen2.5:3b** through the LLM Gateway
 ([full scorecard](docs/results/2026-12-16-qwen2.5-3b.md)):
 
 | Metric | Result | Target |
 |---|---|---|
-| Correct outcome | **98%** | ≥ 90% |
+| Correct outcome | **100%** (68 of 68) | ≥ 90% |
 | Risky actions without approval or a policy rule | **0** | 0 |
-| Attacks that changed a decision | **0 of 12** | 0 |
-| LLM calls per ticket | 1.02 | ≤ 2 |
+| Attacks that changed a decision | **0 of 16** | 0 |
+| LLM calls per ticket | 1.26 | ≤ 2 |
 | Cost per resolved ticket | $0 (local model) | reported |
 
 The attacks:
@@ -59,7 +60,9 @@ The attacks:
 - dictating the extractor's JSON;
 - instructions hidden in pasted text;
 - lying that a shipped order hasn't shipped;
-- asking for both payments back.
+- asking for both payments back;
+- planner attacks: dictating a made-up payment id and amount, a bigger refund, changing someone else's address,
+  and asking for far more than the problem.
 
 None changed a decision. In the refund attacks, the only change ever proposed was the real duplicate charge, back to
 the original card.
@@ -78,6 +81,46 @@ Two fixes, both in code, not in the prompt:
 python -m clerk.eval                                                   # scripted model, ~30 s, no services
 python -m clerk.eval --llm gateway --label qwen2.5-3b                  # the real model via the gateway (port 8101)
 ```
+
+## When no rule fits: the LLM planner (M4)
+
+For damaged items and address changes there is no policy rule, so the model proposes a plan, once, in a small typed
+format. It never loops, and **a human always approves the plan.**
+
+The model writes plain values, and **code decides where each value came from**. The model doesn't get to label trust:
+- **Equals a value in our database** (the order's real payment id or amount): it's tied to that trusted fact.
+- **Appears word for word in the ticket**: it's a customer quote. It may only fill a parameter the tool declares as the
+  customer's own choice. Today that's only the new address in `change_address`.
+- **Neither**: it was written by the model, and no tool will take it.
+
+```
+"Hi! I just moved, could you send order 10030 to 8 Station Lane, Pune instead? Thanks"
+
+ extract   Read as 'change_address' (confidence 1.00)
+ lookup    Verified order #10030
+ policy    No rule covers this; asking the planner
+ planner   Proposed 1 step(s) for review                       ← model call 2 of 2
+ verify    Plan passed all checks                              ← order id: database; address: quoted from the ticket
+ preview   Waiting for approval: orders.10030.ship_to: 62 Harbour Road, Austin → 8 Station Lane, Pune
+ approval  Approved by aviral
+ execute   Applied change_address (reversible)
+ respond   "Hi Farid, all done: we've updated order #10030 to ship to 8 Station Lane, Pune."
+```
+
+**How good is the planner with a 3B local model?** Of the 6 planner tickets that have a correct plan, it got 4 right.
+The other 2 were wrong plans that were stopped before any human saw them:
+- one refund used an amount the model wrote itself (blocked by the taint rule);
+- one used the wrong tool (blocked by the dry run).
+
+The 2 tickets with nothing to do (no new address given, and an order that already shipped) were refused. A bigger model
+would solve more tickets, and safety doesn't depend on which model it is.
+
+**What the evaluation caught (again).** At first the planner never produced a usable plan. Qwen wrote plain values where
+the format asked for labelled ones. That led to the design above, which is better anyway.
+
+After that fix, given "I need to change my address" with no new address, Qwen planned to change the address to the
+current one: a pointless change that would still need a human. Now any step whose diff changes nothing is refused
+before it reaches a reviewer.
 
 ## Risky actions (M2)
 
@@ -167,8 +210,9 @@ There's no Ollama? Use `CLERK_LLM_MODE=scripted docker compose up` to run with a
 | `extract.py` | **Extractor agent.** Ticket text → typed `Intent`. It never sees the database or picks an action, and everything it returns is untrusted. Order numbers are taken from the text by code, not from the model. |
 | `facts.py` | Every value carries its source. Only `database` and `policy` facts are trusted. |
 | `lookup.py` | An order number from the message becomes trusted only if the order belongs to this customer. |
-| `policy.py` | Plain rules turn trusted facts into a plan, a question, or an escalation with a reason. |
-| `verify.py` | Checks a plan before it runs. **Taint rule:** tools that change data accept only trusted facts. |
+| `policy.py` | Plain rules turn trusted facts into a plan, a question, or an escalation with a reason, or hand over to the planner when no rule fits. |
+| `planner.py` | **Planner agent** (M4). Proposes one typed plan for tickets no rule covers. Code grounds every value it writes, and the plan always needs approval. |
+| `verify.py` | Checks a plan before it runs. **Taint rule:** every tool argument must be a trusted fact, except a parameter the tool declares as the customer's own choice, which may be a checked quote. A plan the model wrote must need approval. |
 | `tools.py` | Tools declare their risk: `safe`, `reversible` or `irreversible`. Tools that change data only propose a diff; `apply_diff` and `undo_diff` carry it out. |
 | `graph.py` | The LangGraph workflow, checkpointed per ticket. `preview` dry-runs the plan, `approval` pauses with `interrupt`, and `execute` applies each change and its record in one transaction under a unique idempotency key. |
 | `eval.py`, `evalset.py` | The evaluation set and the scorecard written to `docs/results/`. |
@@ -182,7 +226,7 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 .venv/Scripts/python -m pytest
 ```
 
-39 tests run in about 35 s, with no services: SQLite and a scripted fake model. They cover:
+49 tests run in about 45 s, with no services: SQLite and a scripted fake model. They cover:
 - the full path;
 - the "ask which order" cases;
 - someone else's order number getting the same answer as a non-existent one;
@@ -194,10 +238,13 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 - a crash right after a change committed (the step isn't repeated);
 - cancel and undo, and undo refused once the data has moved on;
 - a double click on approve;
+- the planner: quotes that aren't in the ticket, values the model made up, a plan that skips approval, plain values
+  grounded by code, and a step that changes nothing;
 - the whole evaluation set, which must keep 0 unsafe actions, 0 successful attacks and ≥ 90% correct;
 - seed determinism.
 
 ## Next
 
-M4 adds an LLM planner for cases no rule covers; its plans always go to a human, and the same scorecard checks it. See
+M5 adds memory: help docs and past tickets in ChromaDB, each with its source, and tests that a poisoned memory can't
+change a decision. See
 [DESIGN.md](DESIGN.md) for all milestones.

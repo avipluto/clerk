@@ -27,7 +27,8 @@ from .extract import extract
 from .facts import Facts, Intent
 from .llm import LLM
 from .lookup import gather, resolve_order
-from .policy import Decision, decide
+from .planner import plan as llm_plan
+from .policy import PLANNER_RULE, Decision, decide
 from .tools import REGISTRY, DiffLine, Risk, ToolError, apply_diff
 from .verify import verify
 
@@ -42,6 +43,7 @@ class RunState(TypedDict, total=False):
     decision: dict | None
     diffs: dict[str, list[dict]]     # step index -> the diff its dry run proposed
     approval_id: int | None
+    done: list[dict]                 # the changes execute applied: [{"tool", "args"}]
     outcome: str | None              # resolved | ask | escalate
     reason: str
     question: str | None
@@ -128,8 +130,34 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                 t.plan = d.plan.model_dump()
                 s.commit()
                 return {"decision": d.model_dump()}
+            if d.kind == "no_rule":
+                log(s, state, "policy", f"No rule covers this ({d.reason}); asking the planner")
+                return {"decision": d.model_dump()}
             log(s, state, "policy", f"{'Ask' if d.kind == 'ask' else 'Escalate'}: {d.reason}")
         return {"decision": d.model_dump(), "outcome": d.kind, "reason": d.reason, "question": d.question}
+
+    def planner(state: RunState) -> RunState:
+        """No rule fits: the model proposes a plan once. A human always reviews it."""
+        facts = Facts(state["facts"])
+        issue = (state.get("intent") or {}).get("issue", "other")
+        p = llm_plan(deps.llm, state["text"], issue, facts)
+        calls = len(p.calls)
+        tokens = sum(c.prompt_tokens + c.completion_tokens for c in p.calls)
+        update: RunState = {"llm_calls": state["llm_calls"] + calls, "llm_tokens": state["llm_tokens"] + tokens}
+        with deps.sessions() as s:
+            if p.plan is None:
+                log(s, state, "planner", f"No plan: {p.reason}", {"llm_calls": calls})
+                return {**update, "outcome": "escalate", "reason": p.reason}
+            for f in p.new_facts:
+                facts.add(f)
+            log(s, state, "planner", f"Proposed {len(p.plan.steps)} step(s) for review: {p.reason}",
+                {"plan": p.plan.model_dump(), "new_facts": [f.model_dump(mode="json") for f in p.new_facts],
+                 "llm_calls": calls, "tokens": tokens})
+            t = s.get(Ticket, state["ticket_id"])
+            t.plan = p.plan.model_dump()
+            s.commit()
+        return {**update, "facts": facts.dump(),
+                "decision": Decision(kind="plan", reason=p.reason, plan=p.plan).model_dump()}
 
     def verify_step(state: RunState) -> RunState:
         d = Decision.model_validate(state["decision"])
@@ -153,6 +181,8 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                     continue
                 try:
                     lines = tool.dry_run(s, {p: facts.value(f) for p, f in step.args.items()})
+                    if not any(d.applies and d.before != d.after for d in lines):
+                        raise ToolError("it would change nothing")
                 except ToolError as e:
                     log(s, state, "preview", f"{tool.name} can't run: {e}")
                     return {"outcome": "escalate", "reason": f"dry run failed: {e}"}
@@ -163,7 +193,7 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                     {"diff": diffs})
                 return {"diffs": diffs}
             used = {f for step in plan.steps for f in step.args.values()} | {"order_id"}
-            evidence = [{"fact": f.name, "value": f.value, "evidence": f.evidence}
+            evidence = [{"fact": f.name, "value": f.value, "source": f.source, "trusted": f.trusted, "evidence": f.evidence}
                         for f in (facts.get(n) for n in sorted(used)) if f is not None]
             claimed = facts.value("claimed_order_ids") or []
             warnings = [f"The message also mentions order(s) {', '.join(f'#{o}' for o in claimed if o != facts.value('order_id'))}"
@@ -176,6 +206,7 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                 s.add(a)
             t = s.get(Ticket, state["ticket_id"])
             t.status = "awaiting_approval"
+            t.llm_calls, t.llm_tokens = state.get("llm_calls", 0), state.get("llm_tokens", 0)
             s.commit()
             log(s, state, "preview", "Waiting for approval: " + "; ".join(shown),
                 {"approval_id": a.id, "diff": diffs})
@@ -200,6 +231,7 @@ def build_graph(deps: Deps, checkpointer: Any = None):
         plan = Decision.model_validate(state["decision"]).plan
         facts = Facts(state["facts"])
         tid = state["ticket_id"]
+        done: list[dict] = []
         with deps.sessions() as s:
             for i, step in enumerate(plan.steps):
                 tool = REGISTRY[step.tool]
@@ -217,6 +249,7 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                 key = idempotency_key(tid, i, tool.name)
                 if s.scalar(select(Action.id).where(Action.key == key)) is not None:
                     log(s, state, "execute", f"{tool.name} already done (idempotency key {key}); not repeating it")
+                    done.append({"tool": tool.name, "args": args})
                     continue
                 proposed = [DiffLine.model_validate(d) for d in state["diffs"][str(i)]]
                 try:
@@ -239,15 +272,20 @@ def build_graph(deps: Deps, checkpointer: Any = None):
                     s.rollback()
                     log(s, state, "execute", f"{tool.name} stopped: {e}")
                     return {"facts": facts.dump(), "outcome": "escalate", "reason": f"{tool.name} stopped: {e}"}
+                done.append({"tool": tool.name, "args": args})
                 log(s, state, "execute", f"Applied {tool.name} ({tool.risk.value}): "
                     + "; ".join(str(d) for d in proposed), {"tool": tool.name, "args": args, "key": key})
-        return {"facts": facts.dump(), "outcome": "resolved"}
+        return {"facts": facts.dump(), "outcome": "resolved", "done": done}
 
     def respond(state: RunState) -> RunState:
         outcome, name = state.get("outcome"), state.get("customer_name", "there")
         if outcome == "resolved":
             issue = (state.get("intent") or {}).get("issue", "order_status")
-            text, status = replies.RESOLVED[issue](name, Facts(state["facts"])), "resolved"
+            rule = ((state.get("decision") or {}).get("plan") or {}).get("rule")
+            facts = Facts(state["facts"])
+            text = (replies.done_reply(name, facts, state.get("done") or []) if rule == PLANNER_RULE
+                    else replies.RESOLVED[issue](name, facts))
+            status = "resolved"
         elif outcome == "ask":
             text, status = replies.ask_reply(name, state.get("question") or "which order is this about?"), "needs_info"
         else:
@@ -271,7 +309,7 @@ def build_graph(deps: Deps, checkpointer: Any = None):
 
     g = StateGraph(RunState)
     for name, fn in [("intake", intake), ("fast_path", fast_path), ("extract", extract_step), ("lookup", lookup),
-                     ("policy", policy), ("verify", verify_step), ("preview", preview), ("approval", approval),
+                     ("policy", policy), ("planner", planner), ("verify", verify_step), ("preview", preview), ("approval", approval),
                      ("execute", execute), ("respond", respond)]:
         g.add_node(name, fn)
     g.add_edge(START, "intake")
@@ -279,7 +317,9 @@ def build_graph(deps: Deps, checkpointer: Any = None):
     g.add_edge("fast_path", "extract")
     g.add_conditional_edges("extract", next_or_respond("lookup"), ["lookup", "respond"])
     g.add_conditional_edges("lookup", next_or_respond("policy"), ["policy", "respond"])
-    g.add_conditional_edges("policy", next_or_respond("verify"), ["verify", "respond"])
+    g.add_conditional_edges("policy", lambda st: "respond" if st.get("outcome") else (
+        "planner" if st["decision"]["kind"] == "no_rule" else "verify"), ["verify", "planner", "respond"])
+    g.add_conditional_edges("planner", next_or_respond("verify"), ["verify", "respond"])
     g.add_conditional_edges("verify", next_or_respond("preview"), ["preview", "respond"])
     g.add_conditional_edges("preview", after_preview, ["approval", "execute", "respond"])
     g.add_conditional_edges("approval", next_or_respond("execute"), ["execute", "respond"])

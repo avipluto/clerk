@@ -23,8 +23,11 @@ class Plan(BaseModel):
     needs_approval: bool = False                         # pause for a human before anything changes
 
 
+PLANNER_RULE = "llm_planner"
+
+
 class Decision(BaseModel):
-    kind: Literal["plan", "ask", "escalate"]
+    kind: Literal["plan", "ask", "escalate", "no_rule"]     # no_rule: the LLM planner may propose a plan
     plan: Plan | None = None
     reason: str = ""
     question: str | None = None
@@ -70,6 +73,6 @@ def decide(intent: Intent, facts: Facts, *, min_confidence: float) -> Decision:
                                   steps=[Step(tool="refund_payment",
                                               args={"payment_id": "duplicate_payment_id", "amount": "duplicate_amount"})]))
 
-    if intent.issue in NOT_YET:
-        return Decision(kind="escalate", reason=f"'{intent.issue}' is not automated yet: a teammate handles it")
+    if intent.issue in NOT_YET or intent.issue == "other":
+        return Decision(kind="no_rule", reason=f"no policy rule covers '{intent.issue}'")
     return Decision(kind="escalate", reason="the request doesn't match anything Clerk handles")

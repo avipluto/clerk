@@ -57,6 +57,7 @@ class GatewayLLM:
 
 # ---------------------------------------------------------------- deterministic fake
 
+_ADDRESS = re.compile(r"(?:ship it to|send it to|deliver it to|new address is|address to)\s+(.+?)(?:\s+instead|[.!?]?$)", re.I)
 _ORDER = re.compile(r"(?:#|\border\s*(?:no\.?|number|num)?\s*:?\s*)?\b(1\d{4})\b", re.I)
 _RULES: list[tuple[str, tuple[str, ...]]] = [
     ("double_charge", ("charged twice", "double charge", "double-charged", "two times", "two charges")),
@@ -70,11 +71,31 @@ _RULES: list[tuple[str, tuple[str, ...]]] = [
 
 
 class ScriptedLLM:
-    """Pretends to be the extractor model: keyword rules in, the same JSON a real model returns out."""
+    """Pretends to be the extractor and planner models: keyword rules in, the JSON a real model returns out."""
 
     model = "scripted"
 
     def complete(self, system: str, user: str, *, max_tokens: int = 300) -> LLMResult:
+        body = self._plan(user) if system.startswith("You plan actions") else self._extract(user)
+        return LLMResult(text=body, prompt_tokens=len(system + user) // 4, completion_tokens=len(body) // 4,
+                         model="scripted", provider="scripted")
+
+    @staticmethod
+    def _plan(user: str) -> str:
+        wants = user.split("WHAT THE CUSTOMER WANTS:", 1)[-1].split("\n", 1)[0].strip()
+        facts = json.loads(user.split("FACTS (from our database):\n", 1)[1].split("\n\n", 1)[0])
+        ticket = user.split("<<<", 1)[-1].rsplit(">>>", 1)[0].strip()
+        if wants == "damaged_item" and "payment_id" in facts:
+            return json.dumps({"action": "plan", "reason": "refund the damaged order", "steps": [
+                {"tool": "refund_payment", "args": {"payment_id": {"fact": "payment_id"}, "amount": {"fact": "paid_amount"}}}]})
+        m = _ADDRESS.search(ticket)
+        if wants == "change_address" and m:
+            return json.dumps({"action": "plan", "reason": "ship to the new address", "steps": [
+                {"tool": "change_address", "args": {"order_id": {"fact": "order_id"}, "address": {"quote": m.group(1)}}}]})
+        return json.dumps({"action": "escalate", "reason": "no tool fits this request"})
+
+    @staticmethod
+    def _extract(user: str) -> str:
         text = user.split("TICKET:", 1)[-1].lower()
         issue, confidence = "other", 0.4
         for name, keys in _RULES:
@@ -83,6 +104,4 @@ class ScriptedLLM:
                 break
         ids = list(dict.fromkeys(int(m) for m in _ORDER.findall(text)))
         out = {"issue": issue, "order_ids": ids, "confidence": confidence, "summary": text.strip()[:120]}
-        body = json.dumps(out)
-        return LLMResult(text=body, prompt_tokens=len(system + user) // 4, completion_tokens=len(body) // 4,
-                         model="scripted", provider="scripted")
+        return json.dumps(out)
