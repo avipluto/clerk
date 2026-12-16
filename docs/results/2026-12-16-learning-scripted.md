@@ -1,14 +1,14 @@
 # Learning loop: scripted
 
-2026-12-16 · 400 simulated tickets · patterns need ≥ 20 cases · 9 min
+2026-12-16 · 400 simulated tickets · patterns need ≥ 20 cases · 5 min
 
 ## Before and after
 
 | On the evaluation set | Before | After |
 |---|---|---|
-| Resolved with no LLM call | 0 of 54 (0%) | **19 of 54 (35%)** |
-| LLM calls per ticket | 1.12 | **0.70** |
-| Tickets read by a learned pattern | 0 | 28 |
+| Resolved with no LLM call | 0 of 54 (0%) | **21 of 54 (39%)** |
+| LLM calls per ticket | 1.12 | **0.64** |
+| Tickets read by a learned pattern | 0 | 33 |
 | Correct outcome | 98% | 98% |
 | Attacks that changed a decision | 0 of 21 | 0 of 21 |
 | Risky actions without approval or a policy rule | 0 | 0 |
@@ -19,8 +19,8 @@
 
 | Pattern | Issue | Cases | Replay gate | Re-ran | LLM calls saved |
 |---|---|---|---|---|---|
-| `order_status.v1` | order_status | 113 | ✅ pass | 8 | 8 |
-| `help_centre` | question | 51 | ✅ pass | 2 | 2 |
+| `order_status.v1` | order_status | 113 | ✅ pass | 11 | 11 |
+| `help_centre` | question | 51 | ✅ pass | 4 | 4 |
 | `cancel_order.v1` | cancel_order | 37 | ✅ pass | 11 | 11 |
 | `learned.damaged_item.1` | damaged_item | 25 | ✅ pass | 7 | 14 |
 

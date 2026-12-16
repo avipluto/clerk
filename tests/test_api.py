@@ -72,3 +72,45 @@ def test_serves_the_react_app(rt, tmp_path):
     assert page.headers["cache-control"] == "no-cache"          # a new build is picked up at once
     assert api.get("/assets/app.js").status_code == 200
     assert api.get("/tickets").status_code == 200               # the API is still the API
+
+
+def test_demo_mode_limits_writes(rt, monkeypatch):
+    import dataclasses
+    from clerk import demo
+    monkeypatch.setattr(demo, "start", lambda rt: None)          # no simulated history in this test
+    monkeypatch.setattr(demo.RateLimit, "__init__", lambda self: (
+        setattr(self, "per_ip", 3), setattr(self, "window_s", 600), setattr(self, "max_tickets", 1000),
+        setattr(self, "hits", __import__("collections").defaultdict(__import__("collections").deque)),
+        setattr(self, "lock", __import__("threading").Lock()))[0])
+    rt2 = dataclasses.replace(rt, settings=dataclasses.replace(rt.settings, demo=True))
+    api = TestClient(create_app(rt2, enqueue=lambda job, tid: None))
+    c, _ = customer_where(rt, lambda os: True)
+    codes = [api.post("/tickets", json={"customer_email": c.email, "text": "hello there"},
+                      headers={"x-forwarded-for": "203.0.113.7"}).status_code for _ in range(4)]
+    assert codes == [202, 202, 202, 429]
+    other = api.post("/tickets", json={"customer_email": c.email, "text": "hello there"},
+                     headers={"x-forwarded-for": "198.51.100.2"})
+    assert other.status_code == 202                               # per visitor, not global
+    assert api.get("/tickets").status_code == 200                 # reads are never limited
+    assert "demo" in api.get("/health").json()
+
+
+def test_demo_history_fills_the_desk(rt):
+    from clerk import demo
+    demo.seed_history(rt, n=60, leave_pending=1)
+    with rt.deps.sessions() as s:
+        from sqlalchemy import func, select
+        from clerk.db import Approval, Event, Ticket
+        assert s.scalar(select(func.count()).select_from(Ticket)) >= 55
+        assert s.scalar(select(func.count()).select_from(Approval).where(Approval.status == "pending")) <= 1
+        assert s.scalar(select(func.count()).select_from(Event).where(Event.message.like("Simulated ticket%"))) >= 55
+    assert demo.STATE["phase"] == "ready"
+
+
+def test_times_are_utc_on_sqlite(rt):
+    """SQLite drops the time zone; a naive time would be read by the browser as local time."""
+    api = make_client(rt)
+    c, _ = customer_where(rt, lambda os: True)
+    tid = api.post("/tickets", json={"customer_email": c.email, "text": "hello there"}).json()["id"]
+    t = api.get(f"/tickets/{tid}").json()
+    assert t["created_at"].endswith(("Z", "+00:00")) and t["events"][0]["at"].endswith(("Z", "+00:00"))

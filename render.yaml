@@ -1,0 +1,12 @@
+# The public demo on Render's free plan: one container, no database or Redis service (see clerk/demo.py).
+services:
+  - type: web
+    name: clerk-demo
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: CLERK_DEMO
+        value: "1"
+      - key: CLERK_DATABASE_URL
+        value: sqlite:////app/data/clerk.sqlite3

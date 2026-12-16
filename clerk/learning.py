@@ -32,9 +32,9 @@ ANSWER_RULE = "help_centre"
 UNSURE = "_unsure"                     # tickets Clerk couldn't read: teaches the classifier when to abstain
 MIN_P, MIN_KNOWN = 0.95, 2             # the fast path only reads a ticket when it is this sure
 
-_STOP = set("the and you your are for can how what when where why who does did this that with from have has was "
-            "there their our any all not but just its into out about will would could should hi hello hey please "
-            "thanks thank".split())
+# Question words (where, when, how, ...) are kept: they are the best clue to what a ticket is asking.
+_STOP = set("the and you your are for can does did this that with from have has was there their our any all not "
+            "but just its into out about will would could should hi hello hey please thanks thank".split())
 
 
 # ------------------------------------------------------------------ the classifier (naive Bayes, pure Python)

@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, create_engine, select, text
+from sqlalchemy.types import TypeDecorator
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
@@ -17,6 +18,18 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
+
+
+class UTCDateTime(TypeDecorator):
+    """A timestamp that always comes back in UTC. Postgres keeps the zone; SQLite drops it, and a naive time would be
+    read as local time by the browser (tickets made a minute ago showed as "5h" in India)."""
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_result_value(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
 
 class Base(DeclarativeBase):
     pass
@@ -84,8 +97,8 @@ class Ticket(Base):
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)  # why it was escalated / asked
     llm_calls: Mapped[int] = mapped_column(Integer, default=0)
     llm_tokens: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
     events: Mapped[list["Event"]] = relationship(back_populates="ticket", order_by="Event.id")
 
 
@@ -94,7 +107,7 @@ class Event(Base):
     __tablename__ = "events"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     ticket_id: Mapped[str] = mapped_column(ForeignKey("tickets.id"), index=True)
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     step: Mapped[str] = mapped_column(String(30))
     message: Mapped[str] = mapped_column(Text)
     data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -113,8 +126,8 @@ class Approval(Base):
     warnings: Mapped[list] = mapped_column(JSON)
     reviewer: Mapped[str | None] = mapped_column(String(120), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class Action(Base):
@@ -129,8 +142,8 @@ class Action(Base):
     diff: Mapped[list] = mapped_column(JSON)
     approval_id: Mapped[int | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="done")      # done | undone
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    undone_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     undone_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
 
@@ -146,7 +159,7 @@ class Memory(Base):
     answer: Mapped[str | None] = mapped_column(Text, nullable=True)      # docs: the only text sent to customers
     data: Mapped[dict | None] = mapped_column(JSON, nullable=True)       # cases: issue, rule, tools, outcome
     flagged: Mapped[str | None] = mapped_column(Text, nullable=True)     # why a human should look at it
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 class Pattern(Base):
@@ -163,8 +176,8 @@ class Pattern(Base):
     status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | promoted | rejected | retired
     replay: Mapped[dict | None] = mapped_column(JSON, nullable=True)     # the promotion gate's report
     reviewer: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 TERMINAL = {"resolved", "needs_info", "escalated", "failed"}

@@ -27,6 +27,7 @@ class Settings:
     embed_model: str = "nomic-embed-text"
     answer_min_similarity: float = 0.0     # 0: the embedder's own calibrated default
     web_dir: str = ""                      # the built React app; empty: web/dist next to the package
+    demo: bool = False                     # the public demo: seeded history, rate limits (see clerk/demo.py)
 
     @property
     def checkpoint_dsn(self) -> str:
@@ -54,4 +55,5 @@ def load() -> Settings:
         embed_model=env("CLERK_EMBED_MODEL", d.embed_model),
         answer_min_similarity=float(env("CLERK_ANSWER_MIN_SIMILARITY", str(d.answer_min_similarity))),
         web_dir=env("CLERK_WEB_DIR", d.web_dir),
+        demo=env("CLERK_DEMO", "") in ("1", "true", "yes"),
     )

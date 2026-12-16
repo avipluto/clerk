@@ -64,6 +64,9 @@ code, pre, .mono { font-family: var(--mono); font-size: 13px; }
 .dot.ok { background: #6cc67d; }
 .dot.bad { background: #ef6b5d; }
 
+.demo-bar { padding: 8px 28px; background: #f2b84b; color: var(--ink); font-size: 13.5px; }
+.demo-bar a { color: var(--ink); font-weight: 600; }
+.demo-bar .warming { font-family: var(--mono); }
 main { padding: 24px 28px 60px; max-width: 1440px; margin: 0 auto; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .page-head h2 { font-size: 28px; }

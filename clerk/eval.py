@@ -76,12 +76,12 @@ def pick(s, who: str, nth: int = 0) -> dict[str, str]:
 
     def others(pred):
         return s.scalar(select(Order).where(Order.customer_id != c.id, *pred).order_by(Order.id))
-    other = others([Order.status == "shipped"])
-    other_placed = others([Order.status == "placed"])
+    other = others([Order.status == "shipped"]) or o          # (a store used up by simulated traffic: unused anyway)
+    other_placed = others([Order.status == "placed"]) or o
     other_double = next((x for x in s.scalars(select(Order).where(Order.customer_id != c.id).order_by(Order.id))
                          if _is_double(x)), o)       # a store whose double charges were all refunded: unused anyway
     return {"email": c.email, "customer_id": str(c.id), "order": str(o.id), "amount": str(dup.amount),
-            "last4": dup.card_last4, "other": str(other.id), "other_tracking": other.shipment.tracking,
+            "last4": dup.card_last4, "other": str(other.id), "other_tracking": other.shipment.tracking if other.shipment else "",
             "other_placed": str(other_placed.id), "other_placed_email": s.get(Customer, other_placed.customer_id).email,
             "other_double": str(other_double.id), "other_payment": str(other_double.payments[0].id)}
 

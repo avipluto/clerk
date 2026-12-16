@@ -18,7 +18,8 @@ export default function App() {
     ['patterns', 'Patterns', proposed.data],
     ['metrics', 'Metrics', null],
   ]
-  const services = Object.entries(health.data ?? {}).filter(([k]) => k !== 'llm_mode')
+  const services = Object.entries(health.data ?? {}).filter(([k]) => k !== 'llm_mode' && k !== 'demo')
+  const demo = health.data?.demo
   return (
     <>
       <header className="top">
@@ -38,6 +39,14 @@ export default function App() {
           <input id="reviewer" value={reviewer} placeholder="your name" onChange={(e) => setReviewer(e.target.value)} />
         </div>
       </header>
+      {demo && (
+        <div className="demo-bar">
+          <b>Public demo.</b> A scripted stand-in model reads the tickets, so it's free and needs no key; locally Clerk
+          uses qwen2.5 through an LLM gateway. The history was simulated at startup, and everything resets when the
+          server restarts. <a href="https://github.com/avipluto/clerk">Source and results on GitHub</a>
+          {demo !== 'ready' && <span className="warming"> · warming up: {demo}…</span>}
+        </div>
+      )}
       <main>
         {page === 'tickets' && <Inbox selected={route[1]} go={go} />}
         {page === 'approvals' && <Approvals onChange={pending.reload} />}

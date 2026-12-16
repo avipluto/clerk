@@ -17,8 +17,8 @@ GET  /demo/customers        a few demo customers and their orders, to try things
 from __future__ import annotations
 
 import json
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timezone
 from typing import Callable, Iterator, Literal
 
@@ -26,7 +26,8 @@ from collections import defaultdict
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -74,17 +75,37 @@ def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
     rt = rt or make_runtime(settings_mod.load())
     cfg = rt.settings
     sessions = rt.deps.sessions
-    if seed:
+    if seed or cfg.demo:
         with sessions() as s:
             seed_if_empty(s)
     if enqueue is None:
         if cfg.redis_url:
             enqueue = _queue_enqueue
-        else:  # no queue configured: run in a background thread of this process
-            enqueue = lambda job, tid: threading.Thread(target=_run_quietly, args=(rt, job, tid), daemon=True).start()  # noqa: E731
+        else:  # no queue configured: one background thread runs the jobs in order (SQLite has one writer anyway)
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clerk-job")
+            enqueue = lambda job, tid: pool.submit(_run_quietly, rt, job, tid)  # noqa: E731
 
     app = FastAPI(title="Clerk", version="0.1.0",
                   description="Multi-agent support system: the LLM translates, code decides.")
+
+    if cfg.demo:
+        from . import demo
+        limit = demo.RateLimit()
+
+        @app.middleware("http")
+        async def rate_limit(request: Request, call_next):
+            if request.method == "POST":
+                ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?"))
+                if not limit.allow(ip.split(",")[0].strip()):
+                    return JSONResponse({"detail": "This public demo allows 30 actions per 10 minutes per visitor. "
+                                                   "Please try again shortly."}, status_code=429)
+                if request.url.path == "/tickets":
+                    with sessions() as s:
+                        if s.scalar(select(func.count()).select_from(Ticket)) >= limit.max_tickets:
+                            return JSONResponse({"detail": "The demo is full until it restarts."}, status_code=503)
+            return await call_next(request)
+
+        demo.start(rt)
 
     @app.get("/tickets")
     def tickets(status: str | None = None, limit: int = 100) -> list[dict]:
@@ -299,6 +320,9 @@ def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
         if cfg.llm_mode == "gateway":
             checks["gateway"] = _http_ok(cfg.llm_base_url.removesuffix("/v1") + "/healthz")
         checks["llm_mode"] = cfg.llm_mode
+        if cfg.demo:
+            from .demo import STATE
+            checks["demo"] = STATE["phase"]
         if checks["database"] != "ok":
             raise HTTPException(503, checks)
         return checks
