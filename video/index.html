@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #2E5B4E; }
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="52" data-width="1920" data-height="1080">
+      <div id="desk" data-composition-id="desk" data-composition-src="compositions/desk.html" data-start="0" data-duration="35.9"
+        data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="screen" data-composition-id="screen" data-composition-src="compositions/screen.html" data-start="35.9" data-duration="5.6"
+        data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="end" data-composition-id="end" data-composition-src="compositions/end.html" data-start="41.5" data-duration="10.5"
+        data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <audio id="music" class="clip" src="assets/bgm/track.wav" data-start="0" data-duration="52" data-media-start="0"
+        data-volume="0.5" data-fade-in="0.2" data-fade-out="2.5" data-track-index="9"></audio>
+      <audio id="fx0" class="clip" src="assets/sfx/paper-slide.mp3" data-start="0.077" data-duration="1.18" data-volume="0.8" data-track-index="8"></audio>
+      <audio id="fx1" class="clip" src="assets/sfx/rubber-stamp.wav" data-start="2.985" data-duration="1.12" data-volume="1.0" data-track-index="8"></audio>
+      <audio id="fx2" class="clip" src="assets/sfx/paper-slide.mp3" data-start="10.477" data-duration="1.18" data-volume="0.8" data-track-index="8"></audio>
+      <audio id="fx3" class="clip" src="assets/sfx/pencil-writing.mp3" data-start="14.11" data-duration="1.07" data-volume="0.8" data-track-index="7"></audio>
+      <audio id="fx4" class="clip" src="assets/sfx/stamp-low.wav" data-start="14.89" data-duration="1.45" data-volume="1.0" data-track-index="8"></audio>
+      <audio id="fx5" class="clip" src="assets/sfx/rubber-stamp.wav" data-start="19.355" data-duration="1.12" data-volume="1.0" data-track-index="8"></audio>
+      <audio id="fx6" class="clip" src="assets/sfx/stamp-low.wav" data-start="22.53" data-duration="1.45" data-volume="1.0" data-track-index="8"></audio>
+      <audio id="fx7" class="clip" src="assets/sfx/paper-slide.mp3" data-start="27.427" data-duration="1.18" data-volume="0.8" data-track-index="8"></audio>
+      <audio id="fx8" class="clip" src="assets/sfx/pencil-writing.mp3" data-start="30.56" data-duration="1.07" data-volume="0.8" data-track-index="7"></audio>
+      <audio id="fx9" class="clip" src="assets/sfx/rubber-stamp.wav" data-start="32.445" data-duration="1.12" data-volume="1.0" data-track-index="8"></audio>
+      <audio id="fx10" class="clip" src="assets/sfx/paper-slide.mp3" data-start="35.327" data-duration="1.18" data-volume="0.8" data-track-index="8"></audio>
+      <audio id="fx11" class="clip" src="assets/sfx/stamp-low.wav" data-start="46.71" data-duration="1.45" data-volume="1.0" data-track-index="8"></audio>
+    </div>
+    <script>
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

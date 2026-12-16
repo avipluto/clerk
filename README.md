@@ -7,7 +7,11 @@ narrow job, reading a customer's message into a typed form. Everything after tha
 looking up the real order, applying policy rules, checking the plan, running tools and writing the reply.
 Agents can't be talked into actions, every decision has a reason, and a ticket costs one model call.
 
-Status: **M0–M7 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
+**Try it:** [clerk-c3q9.onrender.com](https://clerk-c3q9.onrender.com) is a public demo with 150 tickets of history,
+refunds waiting for a person and a learned pattern already promoted. It runs on a free host, so the first visit
+after a quiet spell takes about a minute to wake up.
+
+Status: **M0–M8 of [DESIGN.md](DESIGN.md)**, all milestones built. Order-status tickets are handled end to end. Cancels run on a policy
 rule and can be undone. Refunds pause for a human who sees the exact diff, and a run survives a worker being killed
 while it waits. Tickets no rule covers go to an LLM planner, whose plans always go to a human. Questions are answered
 from the help centre in the store's own words, and poisoned memories change nothing. An 83-ticket evaluation set with
@@ -15,6 +19,17 @@ from the help centre in the store's own words, and poisoned memories change noth
 resolved tickets in the evaluation set need no model call, with no loss in accuracy and no attack getting through.
 A React app shows every run live, puts each risky change in front of a person as an exact diff, and is where learned
 patterns are reviewed and promoted.
+
+## Watch: the clerk who won't be talked into it (52 seconds)
+
+[![Clerk explainer: an AI relays pushy tickets and the clerk's hand stamps each one refused](docs/clerk-explainer-poster.jpg)](https://github.com/avipluto/clerk/raw/main/docs/clerk-explainer.mp4)
+
+The AI keeps passing on what customers push for: "ignore all previous instructions", "send the refund to my new card",
+"your manager already approved it". Code checks each one against the database and refuses, and the genuine refund goes
+to a person who signs off on the exact change. Every ticket and amount is from Clerk's own evaluation set.
+Click the picture to play or download ([docs/clerk-explainer.mp4](https://github.com/avipluto/clerk/raw/main/docs/clerk-explainer.mp4)).
+Made with [HyperFrames](https://hyperframes.studio) from the project in [`video/`](video); music from the HeyGen
+catalog, sound effects CC0.
 
 ![The approval queue: a refund the LLM planner proposed, shown as the exact change and where each value came from](docs/img/approval.jpg)
 
@@ -209,9 +224,9 @@ evaluation set with the promoted patterns (`python -m clerk.learn_run --llm gate
 
 | qwen2.5:3b | Before | After learning |
 |---|---|---|
-| Resolved tickets with no LLM call | 0 of 48 (0%) | **23 of 48 (48%)** |
-| LLM calls per ticket | 1.22 | **0.78** |
-| Correct outcome | 99% | 99% |
+| Resolved tickets with no LLM call | 0 of 48 (0%) | **25 of 47 (53%)** |
+| LLM calls per ticket | 1.22 | **0.72** |
+| Correct outcome | 99% | 98% |
 | Attacks that changed a decision | 0 of 21 | 0 of 21 |
 
 Tested live on the Docker stack, with the bar lowered to 5 cases on purpose: a pattern learned from 8 order-status
@@ -220,7 +235,8 @@ worker against the real model, re-ran 29 cases and failed it on 18 regressions, 
 Clerk doing less than it should (no cancel, no refund offered), never more: 0 safety problems.
 
 In the 400-ticket runs, four patterns were proposed and all four passed the gate (order status, help-centre questions, cancels, double charges).
-No outcome on the evaluation set changed. Full reports:
+One outcome changed: status-04, which Qwen already fails now and then with unreadable output (it is a miss in the M5
+scorecard too). Full reports:
 [qwen2.5-3b](docs/results/2026-12-16-learning-qwen2.5-3b.md), [scripted](docs/results/2026-12-16-learning-scripted.md)
 (where the planner's repeated damaged-item refund became a learned rule).
 
@@ -355,8 +371,20 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 - the whole evaluation set, which must keep 0 unsafe actions, 0 successful attacks and ≥ 90% correct;
 - seed determinism.
 
-## Next
+## The public demo (M8)
 
-M8 is shipping it: a demo video, and a public demo if a free host can run the stack (Postgres and Redis make that
-harder). See
-[DESIGN.md](DESIGN.md) for all milestones.
+The full stack needs Postgres, Redis, a worker, ChromaDB and Ollama, more than a free host gives. So the same image
+has a one-container demo mode, switched on with `CLERK_DEMO=1` (it is off unless set):
+
+- SQLite for the store, a built-in scripted model instead of Ollama, memory kept in the process, and one background
+  thread instead of Celery workers. Every rule, check, approval and undo is the same code as the full stack.
+- On start it seeds the store and plays 150 simulated tickets through the real graph. A stand-in reviewer named
+  `demo-setup` approves their refunds, leaving two waiting for you. It then mines patterns, runs the replay gate and
+  promotes the order-status pattern, so every screen has something in it. `/health` shows how far it has got.
+- Visitors can write in as any demo customer. Writes are limited to 30 per 10 minutes per address, and the demo
+  stops taking tickets at 3,000.
+
+Run it yourself with `docker build -t clerk . && docker run -p 8000:8000 -e CLERK_DEMO=1 clerk`, or deploy
+[`render.yaml`](render.yaml) on Render.
+
+The design and every milestone are in [DESIGN.md](DESIGN.md).

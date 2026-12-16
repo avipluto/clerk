@@ -5,3 +5,15 @@ __pycache__/
 data/
 .env
 *.egg-info/
+
+# video project: local studio state, the media ledger, licensed music and renders
+video/.hyperframes/
+video/.media/
+video/assets/bgm/
+video/renders/
+video/node_modules/
+video/snaps*/
+video/.thumbnails/
+video/.waveform-cache/
+video/AGENTS.md
+video/CLAUDE.md
