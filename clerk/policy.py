@@ -36,7 +36,8 @@ class Decision(BaseModel):
 NOT_YET = {"change_address", "damaged_item"}
 
 
-def decide(intent: Intent, facts: Facts, *, min_confidence: float, answer_min_similarity: float = 0.62) -> Decision:
+def decide(intent: Intent, facts: Facts, *, min_confidence: float, answer_min_similarity: float = 0.62,
+           learned: list[dict] | None = None) -> Decision:
     doc = facts.value("help_doc")
     if doc and doc.get("trust") == "store":
         # Answered with an article the store wrote, word for word; nothing is changed. Also for "other" with no
@@ -85,6 +86,14 @@ def decide(intent: Intent, facts: Facts, *, min_confidence: float, answer_min_si
 
     if intent.issue == "question":
         return Decision(kind="escalate", reason="a question the help centre doesn't answer")
+    for p in learned or []:
+        # A rule the learning loop proposed and a human promoted. It only fires if every fact it names is here and
+        # trusted; otherwise the planner gets the ticket as before. Its plans still always need approval.
+        names = {f for st in p["plan"]["steps"] for f in st["args"].values()}
+        if p["issue"] == intent.issue and all(facts.get(n) is not None and facts.get(n).trusted for n in names):
+            return Decision(kind="plan", reason=f"learned rule from pattern #{p['id']}",
+                            plan=Plan(rule=p["rule"], needs_approval=True,
+                                      steps=[Step.model_validate(st) for st in p["plan"]["steps"]]))
     if intent.issue in NOT_YET or intent.issue == "other":
         return Decision(kind="no_rule", reason=f"no policy rule covers '{intent.issue}'")
     return Decision(kind="escalate", reason="the request doesn't match anything Clerk handles")

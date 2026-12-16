@@ -10,7 +10,7 @@ from clerk.api import create_app
 from clerk.db import Action, Approval, Customer, Order, Payment, Ticket
 from clerk.graph import Deps
 from clerk.runner import Runtime, resume_ticket, run_ticket
-from tests.conftest import submit
+from tests.conftest import _job, submit
 
 
 def double_charged(rt):
@@ -180,7 +180,7 @@ def test_cancel_shipped_order_is_escalated(rt):
 # ------------------------------------------------------------------ the API around it
 
 def client(rt):
-    return TestClient(create_app(rt, enqueue=lambda job, tid: (run_ticket if job == "run" else resume_ticket)(rt, tid)))
+    return TestClient(create_app(rt, enqueue=lambda job, tid: _job(rt, job, tid)))
 
 
 def test_api_approval_inbox_decision_and_double_click(rt):

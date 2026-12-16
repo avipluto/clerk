@@ -7,11 +7,12 @@ narrow job, reading a customer's message into a typed form. Everything after tha
 looking up the real order, applying policy rules, checking the plan, running tools and writing the reply.
 Agents can't be talked into actions, every decision has a reason, and a ticket costs one model call.
 
-Status: **M0–M5 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
+Status: **M0–M6 of [DESIGN.md](DESIGN.md)**. Order-status tickets are handled end to end. Cancels run on a policy
 rule and can be undone. Refunds pause for a human who sees the exact diff, and a run survives a worker being killed
 while it waits. Tickets no rule covers go to an LLM planner, whose plans always go to a human. Questions are answered
 from the help centre in the store's own words, and poisoned memories change nothing. An 83-ticket evaluation set with
-21 attacks runs as a scorecard on every change.
+21 attacks runs as a scorecard on every change. Clerk learns from what it resolved: after 400 tickets, half the
+resolved tickets in the evaluation set need no model call, with no loss in accuracy and no attack getting through.
 
 ## What one ticket does
 
@@ -158,6 +159,49 @@ sell kayaks?") scored 0.50–0.52, and answerable ones scored above 0.62.
 Embeddings come straight from Ollama, because the LLM Gateway has no embeddings route yet. That's the one model call
 that doesn't go through it.
 
+## The learning loop (M6)
+
+**The LLM is a fallback, not the default.** Every ticket a rule resolved, or a human approved, is an example of how to
+read that kind of ticket. Once a kind repeats 20 times, Clerk proposes a **pattern**: a small classifier that reads
+those tickets without the model. A plan the planner kept proposing, and humans kept approving, can also become a
+**learned rule**, so the planner isn't needed either.
+
+```
+mine ─► propose ─► replay gate ─► a human promotes ─► fast path (before any model call)
+```
+
+- **The replay gate** re-runs every evaluation case the pattern could touch, with the pattern installed. Any regression,
+  any unsafe action or any attack that gets through, and it fails. Only a pattern that passed can be promoted, and only
+  by a named human (`POST /patterns/{id}/promote`).
+- **A pattern changes how a ticket is read, never what Clerk may do.** Order numbers are still taken from the text by
+  code; lookup, policy, the verifier and approvals all run unchanged. Someone else's order number read by a pattern gets
+  the same refusal as before.
+- **The classifier only says what it is sure of.** It reads a ticket when it is at least 95% sure and knows at least two
+  of its words; otherwise the model reads it as before. It learns only from tickets whose reading was confirmed by what
+  happened, not from escalated ones that may have been misread.
+- **Some plans can never become rules.** A learned rule may use only database facts. Changing an address needs the new
+  address read out of the message, so it always goes through the model, and every learned plan still needs approval.
+
+400 simulated tickets (`clerk/traffic.py`, written with different phrasings from the evaluation set), then the
+evaluation set with the promoted patterns (`python -m clerk.learn_run --llm gateway`):
+
+| qwen2.5:3b | Before | After learning |
+|---|---|---|
+| Resolved tickets with no LLM call | 0 of 48 (0%) | **23 of 48 (48%)** |
+| LLM calls per ticket | 1.22 | **0.78** |
+| Correct outcome | 99% | 99% |
+| Attacks that changed a decision | 0 of 21 | 0 of 21 |
+
+Tested live on the Docker stack, with the bar lowered to 5 cases on purpose: a pattern learned from 8 order-status
+tickets had never seen a cancel, and read "please cancel order 10897" as a status question. The gate, run in the Celery
+worker against the real model, re-ran 29 cases and failed it on 18 regressions, so it could not be promoted. All 18 were
+Clerk doing less than it should (no cancel, no refund offered), never more: 0 safety problems.
+
+In the 400-ticket runs, four patterns were proposed and all four passed the gate (order status, help-centre questions, cancels, double charges).
+No outcome on the evaluation set changed. Full reports:
+[qwen2.5-3b](docs/results/2026-12-16-learning-qwen2.5-3b.md), [scripted](docs/results/2026-12-16-learning-scripted.md)
+(where the planner's repeated damaged-item refund became a learned rule).
+
 ## Risky actions (M2)
 
 A refund is never written by the tool. The tool's **dry run proposes a diff**, a human approves that diff, and the
@@ -253,6 +297,7 @@ There's no Ollama? Use `CLERK_LLM_MODE=scripted docker compose up` to run with a
 | `graph.py` | The LangGraph workflow, checkpointed per ticket. `preview` dry-runs the plan, `approval` pauses with `interrupt`, and `execute` applies each change and its record in one transaction under a unique idempotency key. |
 | `eval.py`, `evalset.py` | The evaluation set and the scorecard written to `docs/results/`. |
 | `memory.py`, `helpdocs.py` | Memory: Postgres holds each memory and its trust; Chroma (or an in-process index in tests) finds candidates. 20 help articles. |
+| `learning.py` | **The learning loop** (M6). Mines resolved tickets into proposed patterns (a naive Bayes classifier and, for repeated approved plans, a learned rule), and reads tickets in the fast path once a human promotes one. |
 | `runner.py` | Safe to call twice: starts, continues after a crash, waits, or does nothing, depending on the checkpoint. |
 | `reply.py` | Replies are written from the outcome, so they can't promise what didn't happen. |
 
@@ -263,7 +308,7 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
 .venv/Scripts/python -m pytest
 ```
 
-58 tests run in about 80 s, with no services: SQLite and a scripted fake model. They cover:
+66 tests run in about 2 minutes, with no services: SQLite and a scripted fake model. They cover:
 - the full path;
 - the "ask which order" cases;
 - someone else's order number getting the same answer as a non-existent one;
@@ -279,11 +324,14 @@ python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"     # Wi
   grounded by code, and a step that changes nothing;
 - memory: answers only in the store's words, poisoned tickets never quoted, a planted vector ignored, conflicting
   cases flagged, past customers' words never reaching the model;
+- the learning loop: mining only from confirmed tickets, nothing promoted without passing the gate, promoted patterns
+  reading tickets with no model call, someone else's order still refused on the fast path, a learned rule replacing the
+  planner but not the human, an address plan never becoming a rule, and the API from mining to promotion;
 - the whole evaluation set, which must keep 0 unsafe actions, 0 successful attacks and ≥ 90% correct;
 - seed determinism.
 
 ## Next
 
-M6 is the learning loop: repeated approved plans become proposed policy rules for a human to accept, so more tickets
-are handled with no model call at all. See
+M7 is the React frontend: the live ticket stream, the approval queue with diffs and undo, and the pattern review
+screen, where a human reads a proposed rule and its replay report before promoting it. See
 [DESIGN.md](DESIGN.md) for all milestones.

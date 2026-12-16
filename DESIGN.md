@@ -140,6 +140,18 @@ Before anything runs, the plan is checked:
 
 **Headline metric:** the share of tickets resolved with zero LLM calls, over time.
 
+**As built (M6):**
+- A pattern is a small naive Bayes classifier plus, optionally, a learned rule. It learns only from tickets whose
+  reading was confirmed by what happened: a rule resolved it, the help centre answered it, or a human approved the plan.
+- The fast path only reads a ticket (issue and order numbers, the numbers taken from the text by code as before). It
+  skips the extractor when the classifier is at least 95% sure and knows at least two of the ticket's words. Lookup,
+  policy, the verifier and approvals run unchanged, so a pattern can change how a ticket is read, never what Clerk may do.
+- A learned rule may replace the planner only if every argument is a database fact. Plans with an argument read out of
+  the message (a new address) always need the model. Learned plans always need approval.
+- The replay gate re-runs every evaluation case the pattern could touch, with the pattern installed, and fails on any
+  regression, any unsafe action or any attack that gets through. Promotion needs a passed gate and a named human.
+- Promoted patterns can be retired; the minimum support is 20 cases by default.
+
 ## 6. Frontend: React only
 
 One app with four screens:

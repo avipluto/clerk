@@ -149,6 +149,24 @@ class Memory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Pattern(Base):
+    """Something the learning loop found: a way to read a kind of ticket without the LLM, and optionally a
+    rule for the plan humans kept approving. Proposed by mining, checked by replay, promoted only by a human."""
+    __tablename__ = "patterns"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    issue: Mapped[str] = mapped_column(String(30))
+    rule: Mapped[str] = mapped_column(String(60))                        # existing rule name, or "learned.<issue>.<n>"
+    plan: Mapped[dict | None] = mapped_column(JSON, nullable=True)       # learned plan shape (None: an existing rule)
+    support: Mapped[int] = mapped_column(Integer)                        # approved cases behind it
+    classifier: Mapped[dict] = mapped_column(JSON)                       # naive Bayes counts, see learning.py
+    source: Mapped[str] = mapped_column(Text)                            # the rule as code, for the reviewer
+    status: Mapped[str] = mapped_column(String(20), default="proposed")  # proposed | promoted | rejected | retired
+    replay: Mapped[dict | None] = mapped_column(JSON, nullable=True)     # the promotion gate's report
+    reviewer: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 TERMINAL = {"resolved", "needs_info", "escalated", "failed"}
 
 

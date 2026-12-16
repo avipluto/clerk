@@ -6,6 +6,8 @@ GET  /tickets/{id}/events   the timeline live, as server-sent events, until the 
 GET  /approvals              plans waiting for a human: the exact diff, the evidence, warnings
 POST /approvals/{id}/decision   approve or reject; the paused run resumes from its checkpoint
 POST /actions/{id}/undo     undo a reversible change (within the undo window)
+GET  /patterns              what the learning loop found; POST /patterns/mine looks for new ones
+POST /patterns/{id}/replay  the promotion gate (background); then /promote or /reject, by a human
 GET  /health                database, Redis, Chroma and the gateway
 GET  /demo/customers        a few demo customers and their orders, to try things with
 """
@@ -24,7 +26,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text, update
 
 from . import settings as settings_mod
-from .db import TERMINAL, Action, Approval, Customer, Event, Order, Ticket, customer_by_email, utcnow
+from . import learning
+from .db import TERMINAL, Action, Approval, Customer, Event, Order, Pattern, Ticket, customer_by_email, utcnow
 from .events import emit
 from .events import channel
 from .runner import Runtime, make_runtime, resume_ticket, run_ticket
@@ -47,12 +50,16 @@ class Undo(BaseModel):
     reviewer: str = Field(min_length=1, max_length=120)
 
 
+class Mine(BaseModel):
+    min_support: int = Field(default=20, ge=3, le=10000)
+
+
 Enqueue = Callable[[str, str], None]          # (job, ticket_id); job is "run" or "resume"
 
 
 def _queue_enqueue(job: str, ticket_id: str) -> None:
-    from .worker import process_ticket, resume
-    (process_ticket if job == "run" else resume).delay(ticket_id)
+    from .worker import process_ticket, replay, resume
+    {"run": process_ticket, "resume": resume, "replay": replay}[job].delay(ticket_id)
 
 
 def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
@@ -190,6 +197,50 @@ def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
             if pubsub is not None:
                 pubsub.close()
 
+    @app.get("/patterns")
+    def patterns(status: str | None = None) -> list[dict]:
+        with sessions() as s:
+            q = select(Pattern).order_by(Pattern.id.desc())
+            if status:
+                q = q.where(Pattern.status == status)
+            return [_pattern(p) for p in s.scalars(q)]
+
+    @app.post("/patterns/mine")
+    def mine(body: Mine) -> list[dict]:
+        with sessions() as s:
+            return [_pattern(p) for p in learning.mine(s, min_support=body.min_support)]
+
+    @app.post("/patterns/{pattern_id}/replay", status_code=202)
+    def replay(pattern_id: int) -> dict:
+        with sessions() as s:
+            p = s.get(Pattern, pattern_id)
+            if p is None:
+                raise HTTPException(404, "no such pattern")
+            if p.status != "proposed":
+                raise HTTPException(409, f"pattern is {p.status}")
+        enqueue("replay", str(pattern_id))
+        return {"pattern": pattern_id, "status": "replaying the evaluation set; see GET /patterns"}
+
+    @app.post("/patterns/{pattern_id}/promote")
+    def promote(pattern_id: int, body: Undo) -> dict:
+        with sessions() as s:
+            try:
+                return _pattern(learning.promote(s, pattern_id, body.reviewer))
+            except LookupError as e:
+                raise HTTPException(404, str(e))
+            except ValueError as e:
+                raise HTTPException(409, str(e))
+
+    @app.post("/patterns/{pattern_id}/reject")
+    def reject(pattern_id: int, body: Undo) -> dict:
+        with sessions() as s:
+            try:
+                return _pattern(learning.reject(s, pattern_id, body.reviewer))
+            except LookupError as e:
+                raise HTTPException(404, str(e))
+            except ValueError as e:
+                raise HTTPException(409, str(e))
+
     @app.get("/health")
     def health() -> dict:
         checks: dict[str, str] = {}
@@ -230,6 +281,10 @@ def create_app(rt: Runtime | None = None, enqueue: Enqueue | None = None,
 
 def _run_quietly(rt: Runtime, job: str, ticket_id: str) -> None:
     try:
+        if job == "replay":
+            from .learn_run import replay_pattern
+            replay_pattern(rt, int(ticket_id))
+            return
         (run_ticket if job == "run" else resume_ticket)(rt, ticket_id)
     except Exception:  # noqa: BLE001  (already recorded on the ticket)
         pass
@@ -244,6 +299,12 @@ def _approval(a: Approval) -> dict:
             "diff": {i: [str(DiffLine.model_validate(d)) for d in lines] for i, lines in a.diff.items()},
             "evidence": a.evidence, "warnings": a.warnings, "reviewer": a.reviewer, "note": a.note,
             "created_at": a.created_at, "decided_at": a.decided_at}
+
+
+def _pattern(p: Pattern) -> dict:
+    return {"id": p.id, "issue": p.issue, "rule": p.rule, "plan": p.plan, "support": p.support, "status": p.status,
+            "source": p.source, "replay": p.replay, "reviewer": p.reviewer, "created_at": p.created_at,
+            "decided_at": p.decided_at}
 
 
 def _action(a: Action) -> dict:

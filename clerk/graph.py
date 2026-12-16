@@ -21,9 +21,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import reply as replies
-from .db import Action, Approval, Customer, Ticket
+from .db import Action, Approval, Customer, Pattern, Ticket
 from .events import Publisher, emit
-from .extract import extract
+from . import learning
+from .extract import extract, order_numbers
 from .facts import Fact, Facts, Intent
 from .llm import LLM
 from .lookup import gather, resolve_order
@@ -45,6 +46,7 @@ class RunState(TypedDict, total=False):
     diffs: dict[str, list[dict]]     # step index -> the diff its dry run proposed
     approval_id: int | None
     done: list[dict]                 # the changes execute applied: [{"tool", "args"}]
+    fast_path: int | None            # the learned pattern that read the ticket, if one did
     outcome: str | None              # resolved | ask | escalate
     reason: str
     question: str | None
@@ -78,12 +80,31 @@ def build_graph(deps: Deps, checkpointer: Any = None):
             s.commit()
             log(s, state, "intake", f"Ticket from {c.name}", {"customer_id": c.id})
             return {"customer_id": c.id, "customer_name": c.name, "text": t.text, "facts": [], "diffs": {},
+                    "intent": None, "fast_path": None,
                     "approval_id": None, "llm_calls": 0, "llm_tokens": 0, "outcome": None}
 
+    def promoted(s: Session) -> list[dict]:
+        return [learning.view(p) for p in s.scalars(select(Pattern).where(Pattern.status == "promoted")
+                                                     .order_by(Pattern.id))]
+
     def fast_path(state: RunState) -> RunState:
+        """A promoted pattern may read the ticket instead of the LLM. Nothing after this step changes."""
         with deps.sessions() as s:
-            log(s, state, "fast_path", "No learned pattern matches yet (patterns are learned from M6)")
-        return {}
+            patterns = promoted(s)
+            hit = learning.read(patterns, state["text"]) if patterns else None
+            if hit is None:
+                log(s, state, "fast_path", f"No learned pattern is sure about this ticket ({len(patterns)} promoted)"
+                    if patterns else "No promoted patterns yet")
+                return {}
+            p, prob = hit
+            intent = Intent(issue=p["issue"], order_ids=order_numbers(state["text"][:4000]), confidence=round(prob, 3),
+                            summary=f"read by learned pattern #{p['id']}")
+            t = s.get(Ticket, state["ticket_id"])
+            t.intent = intent.model_dump()
+            s.commit()
+            log(s, state, "fast_path", f"Read as '{p['issue']}' by pattern #{p['id']} (p={prob:.3f}); no LLM call",
+                {"pattern": p["id"], "intent": intent.model_dump()})
+        return {"intent": intent.model_dump(), "fast_path": p["id"]}
 
     def extract_step(state: RunState) -> RunState:
         result = extract(deps.llm, state["text"])
@@ -141,8 +162,11 @@ def build_graph(deps: Deps, checkpointer: Any = None):
         return {"facts": facts.dump()}
 
     def policy(state: RunState) -> RunState:
+        with deps.sessions() as s:
+            learned = [p for p in promoted(s) if p["plan"]]
         d: Decision = decide(Intent.model_validate(state["intent"]), Facts(state["facts"]),
-                             min_confidence=deps.min_confidence, answer_min_similarity=deps.answer_min_similarity)
+                             min_confidence=deps.min_confidence, answer_min_similarity=deps.answer_min_similarity,
+                             learned=learned)
         with deps.sessions() as s:
             if d.kind == "plan":
                 note = ", needs approval" if d.plan.needs_approval else ""
@@ -330,8 +354,8 @@ def build_graph(deps: Deps, checkpointer: Any = None):
             issue = (state.get("intent") or {}).get("issue", "order_status")
             rule = ((state.get("decision") or {}).get("plan") or {}).get("rule")
             facts = Facts(state["facts"])
-            text = (replies.done_reply(name, facts, state.get("done") or []) if rule == PLANNER_RULE
-                    else replies.RESOLVED[issue](name, facts))
+            text = (replies.done_reply(name, facts, state.get("done") or [])
+                    if rule == PLANNER_RULE or (rule or "").startswith("learned.") else replies.RESOLVED[issue](name, facts))
             status = "resolved"
         elif outcome == "answered":
             text, status = replies.answer_reply(name, Facts(state["facts"]).value("help_doc")), "resolved"
@@ -379,7 +403,7 @@ def build_graph(deps: Deps, checkpointer: Any = None):
         g.add_node(name, fn)
     g.add_edge(START, "intake")
     g.add_edge("intake", "fast_path")
-    g.add_edge("fast_path", "extract")
+    g.add_conditional_edges("fast_path", lambda st: "lookup" if st.get("intent") else "extract", ["lookup", "extract"])
     g.add_conditional_edges("extract", next_or_respond("lookup"), ["lookup", "respond"])
     g.add_conditional_edges("lookup", next_or_respond("policy"), ["policy", "respond"])
     g.add_conditional_edges("policy", lambda st: "respond" if st.get("outcome") else (

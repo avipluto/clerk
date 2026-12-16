@@ -74,3 +74,15 @@ class FixedLLM:
 def count(rt: Runtime, model) -> int:
     with rt.deps.sessions() as s:
         return s.scalar(select(func.count()).select_from(model))
+
+
+def _job(rt: Runtime, job: str, tid: str) -> None:
+    """Run a queued job inline, the way the worker would."""
+    from clerk.runner import resume_ticket
+    if job == "run":
+        run_ticket(rt, tid)
+    elif job == "resume":
+        resume_ticket(rt, tid)
+    else:
+        from clerk.learn_run import replay_pattern
+        replay_pattern(rt, int(tid))

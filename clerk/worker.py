@@ -35,3 +35,9 @@ def process_ticket(ticket_id: str) -> None:
 @app.task(name="clerk.resume_ticket")
 def resume(ticket_id: str) -> None:
     resume_ticket(runtime(), ticket_id)
+
+
+@app.task(name="clerk.replay_pattern")
+def replay(pattern_id: str) -> None:
+    from .learn_run import replay_pattern
+    replay_pattern(runtime(), int(pattern_id))
