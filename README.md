@@ -1,5 +1,7 @@
 # Clerk
 
+[![tests](https://github.com/avipluto/clerk/actions/workflows/tests.yml/badge.svg)](https://github.com/avipluto/clerk/actions/workflows/tests.yml)
+
 **A multi-agent support system where the LLM translates and code decides.**
 
 Most agent systems let a model loop: think, call a tool, look, think again. Clerk gives the model one
@@ -28,8 +30,8 @@ The AI keeps passing on what customers push for: "ignore all previous instructio
 "your manager already approved it". Code checks each one against the database and refuses, and the genuine refund goes
 to a person who signs off on the exact change. Every ticket and amount is from Clerk's own evaluation set.
 Click the picture to play or download ([docs/clerk-explainer.mp4](https://github.com/avipluto/clerk/raw/main/docs/clerk-explainer.mp4)).
-Made with [HyperFrames](https://hyperframes.studio) from the project in [`video/`](video); music from the HeyGen
-catalog, sound effects CC0.
+Made with [HyperFrames](https://hyperframes.studio) from the project in [`video/`](video); voiceover by ElevenLabs,
+music from the HeyGen catalog, sound effects CC0.
 
 ![The approval queue: a refund the LLM planner proposed, shown as the exact change and where each value came from](docs/img/approval.jpg)
 
