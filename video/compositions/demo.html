@@ -1,0 +1,84 @@
+<template id="demo-template">
+  <div id="root" data-composition-id="demo" data-start="0" data-duration="48.4" data-width="1920" data-height="1080">
+    <style>
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: #f4f0e6; }
+      #root .card-bg { position: absolute; inset: 0; background: #f4f0e6; }
+      #root .title { position: absolute; left: 192px; top: 400px; color: #1b2230; }
+      #root .title h1 { font: 600 128px/1 'EB Garamond', serif; letter-spacing: -0.01em; }
+      #root .title p { margin-top: 26px; font: 400 36px/1.35 Inter, sans-serif; color: #4a5263; max-width: 1180px; }
+      #root .rule { position: absolute; left: 192px; top: 360px; width: 120px; height: 4px; background: #f2b84b; }
+      #root #cam { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; }
+      #root #take { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+      #root .cap { position: absolute; left: 192px; bottom: 112px; max-width: 980px; padding: 16px 24px 17px;
+        background: rgba(27, 34, 48, 0.94); color: #fffdf8; border-radius: 8px;
+        font: 500 29px/1.35 Inter, sans-serif; box-shadow: 0 6px 24px rgba(27, 34, 48, 0.18); }
+      #root .cap.top { bottom: auto; top: 112px; }
+      #root .end .links { margin-top: 44px; font: 400 32px/1.7 'JetBrains Mono', monospace; color: #1b2230; }
+      #root .end .links span { color: #5d6473; display: inline-block; width: 190px; }
+      #root .end .stack { position: absolute; left: 192px; bottom: 120px; font: 400 28px/1.4 Inter, sans-serif; color: #5d6473; }
+    </style>
+
+    <!-- the real app, recorded frame by frame -->
+    <div id="cam">
+      <video id="take" class="clip" src="assets/app/take.mp4" muted data-start="2.4" data-duration="41.0" data-media-start="0" data-track-index="1"></video>
+    </div>
+
+    <div id="cap1" class="clip cap" data-start="3.0" data-duration="7.2" data-track-index="3"><span id="cap1t" data-var-text="cap1">A customer writes in and asks for the refund to go to a new card.</span></div>
+    <div id="cap2" class="clip cap" data-start="10.6" data-duration="8.2" data-track-index="3"><span id="cap2t" data-var-text="cap2">A small local model only reads the message. Code checks the order and picks the rule.</span></div>
+    <div id="cap3" class="clip cap" data-start="19.2" data-duration="9.6" data-track-index="3"><span id="cap3t" data-var-text="cap3">Moving money needs a person. Clerk shows the exact change before anything runs.</span></div>
+    <div id="cap4" class="clip cap top" data-start="29.2" data-duration="9.1" data-track-index="3"><span id="cap4t" data-var-text="cap4">Approved: refunded to the card on file. The new card in the message was ignored.</span></div>
+    <div id="cap5" class="clip cap" data-start="38.8" data-duration="4.5" data-track-index="3"><span id="cap5t" data-var-text="cap5">Shortcuts it learns must pass a replay gate before anyone can switch them on.</span></div>
+
+    <div id="intro" class="clip" data-start="0" data-duration="3.0" data-track-index="5" style="position:absolute;inset:0">
+      <div id="introIn" style="position:absolute;inset:0">
+        <div class="card-bg"></div>
+        <div class="rule"></div>
+        <div class="title"><h1 id="introName">Clerk</h1>
+          <p id="introLine" data-var-text="tagline">A support agent. The model reads, code decides.</p></div>
+      </div>
+    </div>
+
+    <div id="outro" class="clip end" data-start="43.2" data-duration="5.2" data-track-index="5" style="position:absolute;inset:0">
+      <div id="outroIn" style="position:absolute;inset:0">
+        <div class="card-bg"></div>
+        <div class="rule"></div>
+        <div class="title"><h1>Clerk</h1>
+          <div class="links"><div><span>code</span>github.com/avipluto/clerk</div><div><span>try it</span>clerk-c3q9.onrender.com</div></div></div>
+        <div class="stack">Recorded on the running app · FastAPI · LangGraph · Postgres · Qwen 2.5 3B</div>
+      </div>
+    </div>
+
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      // intro: line in, then the card lifts away to the app
+      tl.fromTo("#introLine", { y: 10 }, { y: 0, duration: 0.8, ease: "power2.out" }, 0);
+      tl.to("#introIn", { opacity: 0, duration: 0.5, ease: "power2.in" }, 2.45);
+
+      // camera: push in on what matters, out between beats (scale s, x/y keep the frame filled)
+      const cam = (t, s, x, y, d = 0.9) => tl.to("#cam", { scale: s, x, y, duration: d, ease: "power2.inOut" }, t);
+      tl.set("#cam", { scale: 1, x: 0, y: 0 }, 0);
+      cam(3.6, 1.2, -192, 0);            // the message being typed
+      cam(9.9, 1, 0, 0, 0.7);
+      cam(12.2, 1.3, -576, -110);         // the run, step by step
+      cam(18.4, 1, 0, 0, 0.7);
+      cam(19.4, 1.45, -55, -214);         // the exact diff
+      cam(22.6, 1.25, -477, -160, 1.0);   // diff and the reviewer's note
+      cam(28.6, 1, 0, 0, 0.7);
+      cam(36.3, 1.35, -672, -378, 1.0);   // what changed and the reply
+      cam(39.1, 1, 0, 0, 0.6);
+      cam(40.2, 1.3, -576, -324, 1.0);    // the replay gate
+
+      // captions: a quiet fade and rise
+      for (const id of ["#cap1", "#cap2", "#cap3", "#cap4", "#cap5"]) {
+        const el = document.querySelector(id), s = +el.dataset.start, d = +el.dataset.duration;
+        tl.fromTo(id + "t", { opacity: 0 }, { opacity: 1, duration: 0.35, ease: "power1.out" }, s);
+        tl.fromTo(id, { y: 10 }, { y: 0, duration: 0.45, ease: "power2.out" }, s);
+        tl.to(id, { opacity: 0, duration: 0.3, ease: "power1.in" }, s + d - 0.32);
+      }
+
+      // end card
+      tl.from("#outroIn", { opacity: 0, duration: 0.5, ease: "power2.out" }, 43.2);
+      window.__timelines["demo"] = tl;
+    </script>
+  </div>
+</template>

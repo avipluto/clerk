@@ -22,16 +22,16 @@ resolved tickets in the evaluation set need no model call, with no loss in accur
 A React app shows every run live, puts each risky change in front of a person as an exact diff, and is where learned
 patterns are reviewed and promoted.
 
-## Watch: the clerk who won't be talked into it (52 seconds)
+## Watch: one ticket, start to finish (48 seconds)
 
-[![Clerk explainer: an AI relays pushy tickets and the clerk's hand stamps each one refused](docs/clerk-explainer-poster.jpg)](https://github.com/avipluto/clerk/raw/main/docs/clerk-explainer.mp4)
+[![Clerk demo: the approval queue showing the exact refund change for a double charge](docs/clerk-explainer-poster.jpg)](https://github.com/avipluto/clerk/raw/main/docs/clerk-explainer.mp4)
 
-The AI keeps passing on what customers push for: "ignore all previous instructions", "send the refund to my new card",
-"your manager already approved it". Code checks each one against the database and refuses, and the genuine refund goes
-to a person who signs off on the exact change. Every ticket and amount is from Clerk's own evaluation set.
+A screen recording of the running app, not a mock-up. A customer who was charged twice asks for the refund to go to a
+new card. Qwen 2.5 3B reads the message, code checks the order and picks the rule, the refund waits for a person who
+sees the exact change, and the money goes back to the card on file. The new card in the message is ignored.
 Click the picture to play or download ([docs/clerk-explainer.mp4](https://github.com/avipluto/clerk/raw/main/docs/clerk-explainer.mp4)).
-Made with [HyperFrames](https://hyperframes.studio) from the project in [`video/`](video); voiceover by ElevenLabs,
-music from the HeyGen catalog, sound effects CC0.
+Recorded with [`video/record/record.mjs`](video/record/record.mjs) and edited with [HyperFrames](https://hyperframes.studio)
+in [`video/`](video); music from the HeyGen catalog.
 
 ![The approval queue: a refund the LLM planner proposed, shown as the exact change and where each value came from](docs/img/approval.jpg)
 

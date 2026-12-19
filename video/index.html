@@ -6,35 +6,16 @@
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
-      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #2E5B4E; }
+      html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #f4f0e6; }
       #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
     </style>
   </head>
   <body>
-    <div id="root" data-composition-id="main" data-start="0" data-duration="52" data-width="1920" data-height="1080">
-      <div id="desk" data-composition-id="desk" data-composition-src="compositions/desk.html" data-start="0" data-duration="35.9"
+    <div id="root" data-composition-id="main" data-start="0" data-duration="48.4" data-width="1920" data-height="1080">
+      <div id="demo" data-composition-id="demo" data-composition-src="compositions/demo.html" data-start="0" data-duration="48.4"
         data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
-      <div id="screen" data-composition-id="screen" data-composition-src="compositions/screen.html" data-start="35.9" data-duration="5.6"
-        data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
-      <div id="end" data-composition-id="end" data-composition-src="compositions/end.html" data-start="41.5" data-duration="10.5"
-        data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
-      <audio id="music" class="clip" src="assets/bgm/track.wav" data-start="0" data-duration="52" data-media-start="0"
-        data-volume="0.22" data-fade-in="0.2" data-fade-out="2.5" data-track-index="9"></audio>
-      <audio id="fx0" class="clip" src="assets/sfx/paper-slide.mp3" data-start="0.077" data-duration="1.18" data-volume="0.55" data-track-index="8"></audio>
-      <audio id="fx2" class="clip" src="assets/sfx/paper-slide.mp3" data-start="10.477" data-duration="1.18" data-volume="0.55" data-track-index="8"></audio>
-      <audio id="fx3" class="clip" src="assets/sfx/pencil-writing.mp3" data-start="14.11" data-duration="1.07" data-volume="0.55" data-track-index="7"></audio>
-      <audio id="fx7" class="clip" src="assets/sfx/paper-slide.mp3" data-start="27.427" data-duration="1.18" data-volume="0.55" data-track-index="8"></audio>
-      <audio id="fx8" class="clip" src="assets/sfx/pencil-writing.mp3" data-start="30.56" data-duration="1.07" data-volume="0.55" data-track-index="7"></audio>
-      <audio id="fx10" class="clip" src="assets/sfx/paper-slide.mp3" data-start="35.327" data-duration="1.18" data-volume="0.55" data-track-index="8"></audio>
-      <audio id="vo1" class="clip" src="assets/vo/vo-1.wav" data-start="0.3" data-duration="5.157" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo2" class="clip" src="assets/vo/vo-2.wav" data-start="6.6" data-duration="3.800" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo3" class="clip" src="assets/vo/vo-3.wav" data-start="11.0" data-duration="4.181" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo4" class="clip" src="assets/vo/vo-4.wav" data-start="17.7" data-duration="2.697" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo5" class="clip" src="assets/vo/vo-5.wav" data-start="22.0" data-duration="2.554" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo6" class="clip" src="assets/vo/vo-6.wav" data-start="26.4" data-duration="5.986" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo7" class="clip" src="assets/vo/vo-7.wav" data-start="36.2" data-duration="3.744" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo8" class="clip" src="assets/vo/vo-8.wav" data-start="41.7" data-duration="3.549" data-volume="1" data-track-index="6"></audio>
-      <audio id="vo9" class="clip" src="assets/vo/vo-9.wav" data-start="46.3" data-duration="3.582" data-volume="1" data-track-index="6"></audio>
+      <audio id="music" class="clip" src="assets/bgm/track.wav" data-start="0" data-duration="48.4" data-media-start="0"
+        data-volume="0.14" data-fade-in="0.5" data-fade-out="3" data-track-index="9"></audio>
     </div>
     <script>
       window.__timelines["main"] = gsap.timeline({ paused: true });
